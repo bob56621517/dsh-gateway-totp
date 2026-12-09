@@ -40,15 +40,40 @@
 - 当前 HEAD：`34b2e49`（docs only，无代码）
 - 分支：直接提交 `main`（单人仓库，不强制分支流程）
 
-### 2.2 交付形态：插件索引（关键）
+### 2.2 交付形态：两条路都支持
 
-用户最终要用 **插件发现页输入 URL 一键安装**，不是本地目录。因此仓库**本身就要能当索引源**：
+用户要求**两种安装方式都能用**，两者互不依赖：
 
+| 路 | 用法 | 依赖 |
+|---|---|---|
+| **A. 命令行（主）** | `dsh plugin --profile web add github:bob56621517/dsh-gateway-totp` | 无（pnpm 直接解析 git） |
+| **B. 发现页（辅）** | 在「发现 → 索引源」添加 `index.json` 的 URL，点安装 | 索引 URL 必须返回 2xx JSON |
+| **C. 固定版本** | `dsh plugin --profile web add "git+https://github.com/bob56621517/dsh-gateway-totp.git#<40位sha>"` | 无 |
+
+**关键事实（已核实）**：`dsh plugin` 就是 pnpm 转发器（`dsh plugin --help` 原文："forwarding the remaining arguments to pnpm in the profile directory"）。所以 `github:owner/repo` 直接可用，**不依赖 index.json**。网上已有插件这样发：`dsh plugin --profile web add github:leonardoxr/dsh-workspace-git`。
+
+**`index.json` 只是给发现页的目录，不是安装的前置条件。** 实现完成后再补，失败也不阻塞交付。
+
+### 2.2.1 索引 URL 的选择（踩过的坑）
+
+`index.json` 放在仓库根，但 **URL 必须是能直接返回 JSON 的地址**：
+
+| 形式 | 可用？ | 说明 |
+|---|---|---|
+| `github.com/<owner>/<repo>/blob/main/index.json` | ❌ | 返回 HTML 页面，DSH 报 `$.format must be 1`〔已核实：返回 `text/html`〕 |
+| `github.com/<owner>/<repo>/raw/main/index.json` | ❌ | 302 重定向到 raw，DSH 要求不重定向 |
+| `raw.githubusercontent.com/<owner>/<repo>/main/index.json` | ✅ | 标准写法，主流插件都用它。**但本项目开发机当前不通**（DNS 只给 IPv6，reset）〔已核实〕 |
+| `cdn.jsdelivr.net/gh/<owner>/<repo>@<tag>/index.json` | ✅ | 镜像，国内可达性通常更好；`@tag` 固定可避免缓存问题 |
+
+**交付时两个地址都给**，让用户在目标环境里自己试。发布前必须自检：
+
+```sh
+curl -sS --max-time 20 "$URL" | head -c 40   # 必须输出 {"format":1 开头
 ```
-https://raw.githubusercontent.com/bob56621517/dsh-gateway-totp/main/index.json
-```
 
-索引里的安装来源必须是 **git commit 固定**（不是 `main` 浮动的），格式见 DSH 文档「索引格式参考」：
+### 2.2.2 索引格式
+
+版本来源**优先用版本号绑定**（`source.type: "npm"` 只适用于 npm 发布；本项目未发布 npm，用 git + commit）：
 
 ```json
 {
@@ -70,10 +95,9 @@ https://raw.githubusercontent.com/bob56621517/dsh-gateway-totp/main/index.json
           "source": {
             "type": "git",
             "url": "https://github.com/bob56621517/dsh-gateway-totp",
-            "commit": "<40 位 sha>",
-            "path": "."
+            "commit": "<40 位 sha>"
           },
-          "engines": { "dsh": "0.2.2-rc.5" }
+          "engines": { "dsh": ">=0.2.2-rc.5" }
         }
       ]
     }
@@ -83,11 +107,13 @@ https://raw.githubusercontent.com/bob56621517/dsh-gateway-totp/main/index.json
 
 **重要约束（已核实）**：
 
-- `path` 为 `"."`（即包在仓库根）是**最安全的形状**。DSH 把 git 版本转成 `git+<url>#<commit>&path:/<path>`，pnpm 是否对 `&path:/` 做子目录安装**未验证**——**不要把包放到子目录**，避免踩这个坑。
-- `engines.dsh` 必须与该版本 `package.json` 的 `engines.dsh` 一致；DSH 运行时是 `0.2.2-rc.5`。
-- 仓库根必须有 `package.json`（带 `dsh.bundle`）和 `icon.svg`；索引 `icon` 走相对 URL 相对 `index.json` 解析，所以 `icon.svg` 放仓库根、和 `index.json` 并列。
-- `package.json` **不能设** `"private": true`，否则索引生成器/发现页会跳过它。
-- 每次发版流程：打 tag → 取 commit sha → 更新 `index.json` 的 `versions` → commit `index.json` → push。**索引里的 sha 是"上一个 commit"，这是正常的（不能自引用）；发布时先 push 代码，再 push 更新后的 `index.json`。**
+- **不写 `path`**：包在仓库根，`path` 省略最稳。DSH 只有在有 `path` 时才拼 `&path:/<path>`，那段拼接行为未验证，不要触发它。
+- `engines.dsh` 要和在 `package.json` 里声明的 `dsh.engines.dsh` 一致。**注意字段位置**：参照 `dsh-octop-memory`，是 `package.json` 里的 **`"dsh": { "engines": { "dsh": ">=0.2.0" } }`**，不是顶层 `engines`（顶层 `engines` 只放 `node`）。DSH 运行时是 `0.2.2-rc.5`。
+- 建议同时声明 `peerDependencies: { "@deepseek-ai/dsh": ">=0.2.0" }`，与 octop-memory 一致。
+- 仓库根必须有 `package.json`（带 `dsh.bundle`）和 `icon.svg`；索引 `icon` 相对 `index.json` 解析，二者同样放仓库根。
+- `package.json` **不能设** `"private": true`。
+- 发版流程：commit 代码 → 打 tag `v0.1.0` → `git rev-parse v0.1.0` 取 sha → 更新 `index.json` 的 `versions[0].source.commit` → commit 并 push `index.json`。**索引里的 sha 是"上一个 commit"，这是正常的（不能自引用）。**
+- 索引 `publishTimestamp` 用 Unix 秒，写实际发版时间。
 
 ### 2.3 开发/自测 vs 正式安装（用户明确要求分离）
 
@@ -96,7 +122,7 @@ https://raw.githubusercontent.com/bob56621517/dsh-gateway-totp/main/index.json
 | 开发 | 本地仓库 | 正常写代码、单元测试 |
 | 自测 | **临时 DSH 实例**（不要动生产 `dsh.service`） | 见 §3.2 |
 | 验证 | 浏览器自动化 | 用本会话的 playwright MCP 工具 |
-| 正式安装 | 生产 DSH | **禁止开发期安装到生产 profile**；最终由用户自己在发现页输入 URL 安装 |
+| 正式安装 | 生产 DSH | **禁止开发期安装到生产 profile**；最终由用户自己安装（命令行 `github:` 或发现页） |
 
 ---
 
@@ -171,10 +197,10 @@ DSH_HOME=/tmp/dsh-gw-test-HOME dsh --profile web --port 3081 --host 127.0.0.1 --
 
 ### 阶段 E：打包与索引
 
-12. `package.json`：`dsh.bundle.patch`、`dsh.client`、`engines.dsh: "0.2.2-rc.5"`、`files` 不含 `private:true`。
+12. `package.json`：`dsh.bundle.patch`、`dsh.client`、**`dsh.engines.dsh`（在 `dsh` 对象内，不在顶层）**、`peerDependencies["@deepseek-ai/dsh"]`，**不设** `"private": true`；`files` 列全所有运行时文件（含 `lib/**/*.js`、`client.js`、`cordis.patch.yml`、`locale/*.json`、`icon.svg`）。
 13. `cordis.patch.yml`：插入行，位置在 `frontend-static` 之后（§5 有坑）。
-14. `icon.svg`、`index.json`（§2.2）。
-15. README 更新为实际使用说明。
+14. `icon.svg`、`index.json`（§2.2，实现完成后补，不阻塞）。
+15. README 更新为实际使用说明，**两种安装方式都写**：命令行 `github:` 与发现页索引。
 
 ---
 
