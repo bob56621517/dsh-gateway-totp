@@ -1,58 +1,144 @@
 # dsh-gateway-totp
 
-DeepSeek Harness Web 的可选 TOTP 认证增强插件。
+Optional TOTP two-factor sign-in for the DeepSeek Harness Web GUI.
 
-## 这是什么
+## What it does
 
-DSH 默认用「每次启动打印的带 token 的 URL + 长期签名 cookie」认证。本插件提供一种**可选**的增强：
+While no authenticator is bound the plugin changes nothing: DSH keeps its own
+sign-in, and the only addition is a settings page where you can set one up.
 
-- **插件关闭**，或**插件开启但未绑定 TOTP**：完全不改变 DSH 行为，等同插件不存在。
-- **插件开启且完成 TOTP 绑定后**：认证切换为 TOTP。打开站点必须输入 6 位动态码，并可选择 cookie 有效期（本次会话 / 1 天 / 7 天 / 30 天）。
-- **DSH 重启后**：TOTP 绑定保留，所有 cookie 失效，必须重新验证。
+Once an authenticator is bound, opening the Web GUI asks for a 6-digit code.
+You choose how long that browser stays signed in — the browser session, one
+day, seven days, or thirty days. Every DSH restart invalidates all sessions
+regardless of the chosen lifetime.
 
-一句话：**插件是认证模式的开关，TOTP 是切换后的认证方式。**
+Binding also invalidates DSH's own browser cookies on every other device. The
+browser that completes the binding, and any browser that later passes the code
+check, receives a limited browser credential so the application backend keeps
+working; that credential never outlives the sign-in lifetime you chose.
 
-## 安装与启用
+## Install
 
-1. 安装插件：Plugin Manager → install_bundle，target 传本目录的绝对路径。
-2. 插件默认关闭，按需启用。
-3. 启用后，DSH 设置里会出现 **Gateway sign-in** 卡片。
+Either path works and neither depends on the other.
 
-## 使用
+**From the command line** — `dsh plugin` forwards to pnpm inside the profile
+directory, so a Git specifier is enough:
 
-1. 用 DSH 启动日志里的带 `?token=` 的 URL 正常进站（未绑定时认证仍是 DSH 原生机制）。
-2. 打开设置 → **Gateway sign-in** → 绑定 TOTP：扫二维码或手输密钥，输入 6 位码确认。
-3. 绑定成功的瞬间：
-   - 所有已签发的 DSH 原生 cookie 立即失效；
-   - 当前浏览器自动获得 TOTP 会话，无需重新输入；
-   - 之后每次打开站点都会进入验证页。
-4. 重新绑定 / 解除绑定：在同一个设置卡片里操作，需要先输入当前有效的 6 位码。
+```sh
+dsh plugin --profile web add github:OWNER/dsh-gateway-totp
+```
 
-## 恢复：认证器丢失
+**From the plugin catalog** — add the repository's `index.json` URL as an index
+source in **Plugins → Add plugin**, then install from there:
 
-本插件不提供页面上的自助恢复（那会削弱认证强度）。本机操作：
+```text
+https://raw.githubusercontent.com/OWNER/dsh-gateway-totp/main/index.json
+https://cdn.jsdelivr.net/gh/OWNER/dsh-gateway-totp@v0.1.0/index.json
+```
 
-1. 编辑 `~/.dsh/.credentials.yaml`，删除 `gateway-totp/totp` 记录；
-2. 重启 DSH；
-3. 回到未绑定状态，用 DSH 原生带 token 的 URL 进站，重新绑定。
+**Pinned to one commit**:
 
-## 安全注意事项
+```sh
+dsh plugin --profile web add "git+https://github.com/OWNER/dsh-gateway-totp.git#<40-char-sha>"
+```
 
-- `.credentials.yaml` 不加密（仅 0600 权限），备份它等于备份所有凭据，请妥善保管备份。
-- 本插件假设 TLS 在上游代理（如 caddy）终止，且代理保留 `Host` 头。
-- 已绑定时，插件会把启动 URL 改为不带 token 的形式，避免日志里出现可绕过 TOTP 的凭据。
-- TOTP 依赖本机时钟，请确保 NTP 正常。
+The plugin is disabled after install; enable its row in **Plugins** to use it.
 
-## 设计文档
+## Setup
 
-行为契约、状态机、认证模式切换与已知缺口见 [docs/design.md](docs/design.md)。
+1. Open **Settings → Gateway sign-in**.
+2. Select **Set up an authenticator**.
+3. Scan the QR code, or select **Show setup key** and enter the key by hand.
+4. Enter the 6-digit code the app shows, choose how long this browser should
+   stay signed in, and confirm.
 
-## 未做的功能
+Binding takes effect immediately: this browser stays signed in, and DSH's own
+browser cookies stop working.
 
-- Passkey / WebAuthn
-- 微信 / 支付宝扫码登录
-- OIDC 通用 provider
+## Managing the binding
 
-## 许可证
+The same page shows when the authenticator was bound and when a code was last
+used. Replacing the authenticator and turning two-factor sign-in off both
+require the current 6-digit code.
+
+## Recovering a lost authenticator
+
+There is no in-page recovery, because that would weaken the second factor.
+On the machine running DSH:
+
+1. Edit `~/.dsh/.credentials.yaml` and delete the `gateway-totp/totp` record.
+2. Restart DSH.
+3. Sign in with the URL DSH prints at startup, then bind a new authenticator.
+
+## How it works
+
+The plugin owns three things, and nothing else:
+
+- **A page guard.** The plugin wraps the Web frontend's fallback route: an
+  unauthenticated page request is redirected to the verification form, while
+  bundles and other assets stay public exactly as DSH serves them.
+- **A mode switch.** Binding stores the factor, deletes DSH's browser signing
+  record, and reloads the Connection plugin so every live cookie stops
+  verifying. Unbinding reverses it.
+- **A backend hand-off.** `/api` and the Remote socket are named routes that no
+  plugin can intercept, so a browser that passes the code check also receives a
+  browser credential minted with the lifetime bound above. A browser that fails
+  the check never reaches the application.
+
+Nothing in DSH is patched or replaced.
+
+## Settings
+
+The plugin row's `config` accepts:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `issuer` | `DSH` | Issuer shown by the authenticator app |
+| `accountLabel` | `owner` | Account label shown by the authenticator app |
+| `secureCookie` | `true` | Mark cookies `Secure` |
+| `cookieName` | `dsh-gw-session` | Session cookie name |
+| `defaultTtl` | `session` | Preselected lifetime |
+| `maxFailures` | `5` | Failed codes before a lockout |
+| `lockoutSeconds` | `900` | Lockout length |
+| `sessionMaxAgeHours` | `12` | Server-side bound for the browser-session lifetime |
+| `locale` | — | Force the verification page language (`en`, `zh`) |
+| `invalidateLaunchToken` | `false` | Also retire the startup token when binding, so a printed startup URL stops working. Reads a Connection field, so it is off by default |
+
+## Limitations
+
+- The startup URL printed by DSH still carries its token even while the plugin
+  is bound, and that URL still exchanges for a working cookie. Set
+  `invalidateLaunchToken: true` to retire that token at binding time; without
+  it, do not share the startup URL. The token is regenerated on every restart,
+  so it has to be retired again after one.
+- The backend hand-off reads the signing state Connection keeps in memory. If a
+  future DSH release renames it, no credential is minted and the backend
+  answers 401 — the plugin fails closed, and you can still recover through the
+  steps above.
+- TOTP depends on the host clock. Keep NTP running.
+- The secret lives in `.credentials.yaml`, which is plain text protected by file
+  permissions only; a backup of that file is a backup of every credential.
+- Lockouts are counted per client address as reported by the proxy in
+  `X-Forwarded-For`; without a proxy that sets it, every client shares the
+  address the socket carries.
+
+## Package layout
+
+- `index.js` — Host entry: routes, mode switch, seat management.
+- `lib/host/*.js` — TOTP, session cookies, storage, mode, pages, QR encoder,
+  fallback guard, backend hand-off.
+- `lib/client/settings.js` — the settings card source.
+- `client.js` — Client entry generated from that source by
+  `scripts/build-client.mjs`.
+- `locale/*.json` — display metadata and card copy.
+
+## Development
+
+```sh
+node test/run-tests.mjs     # 135 assertions, no dependencies
+node scripts/build-client.mjs   # regenerate client.js after editing the card
+```
+
+## License
 
 MIT

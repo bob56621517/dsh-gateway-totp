@@ -1,0 +1,5 @@
+# This bundle inserts one Host row. Its id and package name are the same, so a
+# later patch entry targeting either one reaches this plugin.
+- insert:
+    - id: gateway-totp
+      name: dsh-gateway-totp

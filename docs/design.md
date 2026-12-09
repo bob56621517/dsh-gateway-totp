@@ -139,8 +139,9 @@
 | 步骤 | 动作 | 目的 |
 |---|---|---|
 | 1 | 持久化 TOTP 因子 | 让 `factors` 非空，后续启动进入 TOTP 模式 |
-| 2 | 删除 `.credentials.yaml` 中 `client-connection/browser-session` | 让所有已签发的 DSH 原生 cookie 立即失效（验签失败），包括其他浏览器与设备 |
+| 2 | 删除 `.credentials.yaml` 中 `client-connection/browser-session`，并重载 Connection 条目 | 让所有已签发的 DSH 原生 cookie 立即失效（验签失败），包括其他浏览器与设备。**只删记录不够**：密钥在进程内存里，必须重载才会换新（见 verification V1） |
 | 3 | 为当前浏览器签发 TOTP 会话 cookie | 用户不必再输一次码 |
+| 4 | 已验证的浏览器加载页面时补签一个受限原生 cookie（见 §5.1） | `/api` 与 WebSocket 是具名路由，插件拦不住，不补签则后端不可用 |
 
 反向切换（解除绑定）：
 
@@ -262,7 +263,7 @@ dsh-gateway-totp/
 
 ## 9. 已知风险与缺口
 
-### 9.1 原生 launch token 仍可直连 `/api`
+### 9.1 原生 launch token 仍可直连 `/api`（补签不加重此缺口）
 
 DSH 的 `/api/*`、`/connect`、`/api/remote.mux` 是具名路由，先于兜底命中，纯插件无法拦截。已绑定时，如果启动日志里的 `?token=` 被外传，持有者可以绕过 TOTP 直连 API。
 
@@ -273,6 +274,22 @@ DSH 的 `/api/*`、`/connect`、`/api/remote.mux` 是具名路由，先于兜底
 3. 若将来允许最小上游补丁（约 35 行，为 webserver 增加 interceptor 链），可彻底消除。
 
 这是一个**接受的已知缺口**。
+
+### 5.1 后端凭据补签（实现期新增，已与用户确认）
+
+`/api`、`/api/remote.mux`、`/connect` 都是 `dsh-client-connection` 的具名路由，
+鉴权在路由入口执行，先于任何插件扩展点；兜底接管只能覆盖页面。
+因此「作废原生 cookie」会让**合法用户自己的后端也 401**。
+
+处理方式：当请求持有有效 TOTP 会话并加载页面时，插件按 `BrowserAuth.encodeCookie`
+的字节格式，用 Connection 内存中的签名状态为**该浏览器**补签一个原生 cookie：
+
+- 有效期取 `min(TOTP 会话剩余时长, DSH 自身 cookie 时长)`；
+- 只对已通过 TOTP 的浏览器签发，其他设备仍为 401；
+- 不修改、不包裹 DSH 的任何方法；读取失败即不签发（安全失败）。
+
+结果：认证模式为「TOTP 守门 + 通过后获得受限原生凭据」，而非字面意义上的完全接管。
+详见 `docs/verification.md` 的 V6。
 
 ### 9.2 删除原生签名密钥的影响
 
