@@ -30,7 +30,6 @@
   "manage.unbind": "关闭两步验证",
   "manage.unbindHint": "请输入当前有效的 6 位动态码。之后将回到 DSH 原生登录。",
   "manage.codeLabel": "当前 6 位动态码",
-  "manage.logout": "退出本浏览器",
   "errors.generic": "操作失败，请重试。",
   "errors.invalid": "请输入认证器上的 6 位数字。",
   "errors.mismatch": "验证码不正确，请检查认证器后重试。",
@@ -42,14 +41,15 @@
   "errors.reloadNote": "绑定已保存，但 DSH 未能重载登录服务；现有浏览器 cookie 将在下次 DSH 重启前继续有效。",
   "done.bound": "两步验证已开启。",
   "done.unbound": "两步验证已关闭。",
-  "done.loggedOut": "本浏览器已退出登录。",
   "ttl.session": "本次浏览器会话",
   "ttl.1d": "1 天",
   "ttl.7d": "7 天",
   "ttl.30d": "30 天",
   "manage.revokeAll": "退出所有浏览器",
-  "manage.revokeAllHint": "请输入当前 6 位动态码。所有浏览器（包括本机）都会退出，认证器绑定保留。",
+  "manage.revokeAllHint": "请输入当前 6 位动态码。所有浏览器都会退出，需要重新登录。认证器绑定保留。",
   "manage.revokeAllConfirm": "全部退出",
   "done.revokedAll": "所有浏览器已退出，请重新输码登录。",
-  "errors.revokeNote": "绑定完好，但退出未能完成；现有会话将在下次 DSH 重启前继续有效。"
+  "errors.revokeNote": "绑定完好，但退出未能完成；现有会话将在下次 DSH 重启前继续有效。",
+  "bind.lifetime": "本浏览器保持登录多久",
+  "bind.lifetimeHint": "只控制登录 cookie 的有效期。认证器绑定会一直保留，直到你主动解除。"
 }

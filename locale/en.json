@@ -30,7 +30,6 @@
   "manage.unbind": "Turn off two-factor sign-in",
   "manage.unbindHint": "Enter your current 6-digit code. You will go back to DSH's own sign-in.",
   "manage.codeLabel": "Current 6-digit code",
-  "manage.logout": "Sign out this browser",
   "errors.generic": "Something went wrong. Try again.",
   "errors.invalid": "Enter the 6 digits shown in your authenticator app.",
   "errors.mismatch": "That code is not valid. Check your authenticator and try again.",
@@ -42,14 +41,15 @@
   "errors.reloadNote": "The binding is saved, but DSH could not reload its sign-in service; existing browser cookies stay valid until the next DSH restart.",
   "done.bound": "Two-factor sign-in is on.",
   "done.unbound": "Two-factor sign-in is off.",
-  "done.loggedOut": "This browser is signed out.",
   "ttl.session": "This browser session",
   "ttl.1d": "1 day",
   "ttl.7d": "7 days",
   "ttl.30d": "30 days",
   "manage.revokeAll": "Sign out all browsers",
-  "manage.revokeAllHint": "Enter your current 6-digit code. Every browser, including this one, is signed out; your authenticator stays bound.",
+  "manage.revokeAllHint": "Enter your current 6-digit code. Every browser is signed out and must sign in again. Your authenticator stays bound.",
   "manage.revokeAllConfirm": "Sign out everywhere",
   "done.revokedAll": "All browsers were signed out. Sign in again with a code.",
-  "errors.revokeNote": "The binding is intact, but the sign-out could not be completed; existing sessions stay valid until the next DSH restart."
+  "errors.revokeNote": "The binding is intact, but the sign-out could not be completed; existing sessions stay valid until the next DSH restart.",
+  "bind.lifetime": "How long this browser stays signed in",
+  "bind.lifetimeHint": "Controls the login cookie only. Your authenticator stays bound until you remove it."
 }

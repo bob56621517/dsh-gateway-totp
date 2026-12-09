@@ -122,6 +122,37 @@ test('verifyCode refuses a step at or below the recorded one', () => {
   assert.equal(result.reason, 'replayed')
 })
 
+test('a T+1 login does not lock out the current window', () => {
+  // The authenticator can show the next code while the client is a beat ahead.
+  // Accepting that code must not then refuse the genuine code for window T.
+  const secret = generateSecret()
+  const now = 1_800_000_000_000
+  const next = verifyCode(secret, totp(secret, now + 30_000), { now })
+  assert.equal(next.ok, true)
+  const current = verifyCode(secret, totp(secret, now), { now, usedSteps: [next.step] })
+  assert.equal(current.ok, true)
+})
+
+test('using T then T+1 does not make T replayable again', () => {
+  const secret = generateSecret()
+  const now = 1_800_000_000_000
+  const first = verifyCode(secret, totp(secret, now), { now })
+  const second = verifyCode(secret, totp(secret, now + 30_000), { now, usedSteps: [first.step] })
+  assert.equal(second.ok, true)
+  const replay = verifyCode(secret, totp(secret, now), { now, usedSteps: [first.step, second.step] })
+  assert.equal(replay.ok, false)
+  assert.equal(replay.reason, 'replayed')
+})
+
+test('the exact consumed step is refused', () => {
+  const secret = generateSecret()
+  const now = 1_800_000_000_000
+  const code = totp(secret, now)
+  const first = verifyCode(secret, code, { now })
+  const again = verifyCode(secret, code, { now, usedSteps: [first.step] })
+  assert.equal(again.reason, 'replayed')
+})
+
 test('verifyCode rejects malformed input without touching the secret', () => {
   const secret = generateSecret()
   assert.equal(verifyCode(secret, '', { now: 0 }).reason, 'malformed')

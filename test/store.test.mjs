@@ -134,6 +134,26 @@ await test('recordUse advances the consumed step and the use time', async () => 
   assert.equal(factor.lastUsedAt, 1_800_000_999_000)
 })
 
+await test('recordUse keeps an exact window of consumed steps', async () => {
+  const store = new FactorStore(new MemoryCredentials())
+  await store.bind(FACTOR())
+  await store.recordUse(100)
+  await store.recordUse(101)
+  await store.recordUse(100)
+  const factor = (await store.read()).factors[0]
+  assert.deepEqual(factor.usedSteps, [100, 101])
+  assert.equal(factor.lastStep, 101)
+})
+
+await test('recordUse bounds the step window', async () => {
+  const store = new FactorStore(new MemoryCredentials())
+  await store.bind(FACTOR())
+  for (let step = 0; step < 20; step++) await store.recordUse(step)
+  const factor = (await store.read()).factors[0]
+  assert.equal(factor.usedSteps.length, 8)
+  assert.equal(factor.usedSteps.at(-1), 19)
+})
+
 await test('recordUse is a no-op while unbound', async () => {
   const store = new FactorStore(new MemoryCredentials())
   await store.recordUse(1)

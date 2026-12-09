@@ -467,16 +467,6 @@ await test('revoke-all reports a reload that did not happen', async () => {
   assert.equal(body.revokeNote, 'reload failed')
 })
 
-await test('logout clears the cookie', async () => {
-  const { routes } = await harness()
-  const value = await grant(routes)
-  const response = await routes.handleApi('/logout', new Request('http://x/l', {
-    method: 'POST', headers: bearer(value),
-  }))
-  assert.equal(response.status, 200)
-  assert.match(response.headers.get('set-cookie'), /^dsh-gw-session=;/u)
-})
-
 await test('unknown endpoints are 404', async () => {
   const { routes } = await harness()
   const value = await grant(routes)

@@ -55,7 +55,6 @@ window.__ModuleLoader__.load({
         "manage.unbind": "Turn off two-factor sign-in",
         "manage.unbindHint": "Enter your current 6-digit code. You will go back to DSH's own sign-in.",
         "manage.codeLabel": "Current 6-digit code",
-        "manage.logout": "Sign out this browser",
         "errors.generic": "Something went wrong. Try again.",
         "errors.invalid": "Enter the 6 digits shown in your authenticator app.",
         "errors.mismatch": "That code is not valid. Check your authenticator and try again.",
@@ -67,16 +66,17 @@ window.__ModuleLoader__.load({
         "errors.reloadNote": "The binding is saved, but DSH could not reload its sign-in service; existing browser cookies stay valid until the next DSH restart.",
         "done.bound": "Two-factor sign-in is on.",
         "done.unbound": "Two-factor sign-in is off.",
-        "done.loggedOut": "This browser is signed out.",
         "ttl.session": "This browser session",
         "ttl.1d": "1 day",
         "ttl.7d": "7 days",
         "ttl.30d": "30 days",
         "manage.revokeAll": "Sign out all browsers",
-        "manage.revokeAllHint": "Enter your current 6-digit code. Every browser, including this one, is signed out; your authenticator stays bound.",
+        "manage.revokeAllHint": "Enter your current 6-digit code. Every browser is signed out and must sign in again. Your authenticator stays bound.",
         "manage.revokeAllConfirm": "Sign out everywhere",
         "done.revokedAll": "All browsers were signed out. Sign in again with a code.",
-        "errors.revokeNote": "The binding is intact, but the sign-out could not be completed; existing sessions stay valid until the next DSH restart."
+        "errors.revokeNote": "The binding is intact, but the sign-out could not be completed; existing sessions stay valid until the next DSH restart.",
+        "bind.lifetime": "How long this browser stays signed in",
+        "bind.lifetimeHint": "Controls the login cookie only. Your authenticator stays bound until you remove it."
       },
       "zh": {
         "meta.title": "网关登录",
@@ -110,7 +110,6 @@ window.__ModuleLoader__.load({
         "manage.unbind": "关闭两步验证",
         "manage.unbindHint": "请输入当前有效的 6 位动态码。之后将回到 DSH 原生登录。",
         "manage.codeLabel": "当前 6 位动态码",
-        "manage.logout": "退出本浏览器",
         "errors.generic": "操作失败，请重试。",
         "errors.invalid": "请输入认证器上的 6 位数字。",
         "errors.mismatch": "验证码不正确，请检查认证器后重试。",
@@ -122,16 +121,17 @@ window.__ModuleLoader__.load({
         "errors.reloadNote": "绑定已保存，但 DSH 未能重载登录服务；现有浏览器 cookie 将在下次 DSH 重启前继续有效。",
         "done.bound": "两步验证已开启。",
         "done.unbound": "两步验证已关闭。",
-        "done.loggedOut": "本浏览器已退出登录。",
         "ttl.session": "本次浏览器会话",
         "ttl.1d": "1 天",
         "ttl.7d": "7 天",
         "ttl.30d": "30 天",
         "manage.revokeAll": "退出所有浏览器",
-        "manage.revokeAllHint": "请输入当前 6 位动态码。所有浏览器（包括本机）都会退出，认证器绑定保留。",
+        "manage.revokeAllHint": "请输入当前 6 位动态码。所有浏览器都会退出，需要重新登录。认证器绑定保留。",
         "manage.revokeAllConfirm": "全部退出",
         "done.revokedAll": "所有浏览器已退出，请重新输码登录。",
-        "errors.revokeNote": "绑定完好，但退出未能完成；现有会话将在下次 DSH 重启前继续有效。"
+        "errors.revokeNote": "绑定完好，但退出未能完成；现有会话将在下次 DSH 重启前继续有效。",
+        "bind.lifetime": "本浏览器保持登录多久",
+        "bind.lifetimeHint": "只控制登录 cookie 的有效期。认证器绑定会一直保留，直到你主动解除。"
       }
     }
 
@@ -459,20 +459,6 @@ function GatewayTotpCard({ t }) {
     }
   }, [grant, manageCode, showFailure, tr])
 
-  const logout = React.useCallback(async () => {
-    setBusy(true)
-    setError(undefined)
-    try {
-      const { status: httpStatus, data } = await callApi('/logout', { method: 'POST', grant, body: {} })
-      if (httpStatus !== 200) { showFailure(data); return }
-      setNotice(tr('done.loggedOut'))
-    } catch {
-      setError(tr('errors.generic'))
-    } finally {
-      setBusy(false)
-    }
-  }, [grant, showFailure, tr])
-
   React.useEffect(() => {
     if (mode === 'binding') inputRef.current?.focus()
   }, [mode])
@@ -504,11 +490,12 @@ function GatewayTotpCard({ t }) {
   const noticeBlock = notice === undefined ? null : h('p', { className: 'gw-totp-notice', role: 'status' }, notice)
 
   const ttlSelect = h('div', null,
-    h('label', { className: 'gw-totp-label', htmlFor: 'gw-totp-ttl' }, tr('bind.confirm')),
+    h('label', { className: 'gw-totp-label', htmlFor: 'gw-totp-ttl' }, tr('bind.lifetime')),
     h('select', {
       id: 'gw-totp-ttl', className: 'gw-totp-select', value: ttl,
       onChange: event => setTtl(event.target.value),
-    }, TTL_VALUES.map(value => h('option', { key: value, value }, tr(`ttl.${value}`)))))
+    }, TTL_VALUES.map(value => h('option', { key: value, value }, tr(`ttl.${value}`)))),
+    h('p', { className: 'gw-totp-hint' }, tr('bind.lifetimeHint')))
 
   const bindingPanel = pending === undefined ? null : h('div', { className: 'gw-totp-card' },
     h('h3', { className: 'gw-totp-heading' }, tr('bind.heading')),
@@ -558,10 +545,7 @@ function GatewayTotpCard({ t }) {
         type: 'button', className: 'gw-totp-button', disabled: busy,
         onClick: () => { setManageAction('revokeAll'); setManageCode('') },
       }, tr('manage.revokeAll')),
-      h('button', {
-        type: 'button', className: 'gw-totp-button', disabled: busy,
-        onClick: () => void logout(),
-      }, tr('manage.logout'))
+
     ) : h('div', null,
       h('p', { className: 'gw-totp-hint' }, tr(
         manageAction === 'rebind' ? 'manage.rebindHint'
