@@ -2,227 +2,220 @@
 
 > 状态：设计定稿（实现未开始）
 > 目标版本：DSH 0.2.2-rc.5
-> 最后更新：2026-12-09
-
-本文档是 `dsh-gateway-totp` 插件（下称“网关”或“本插件”）的行为契约。实现必须与本文一致；偏离之处需在本文或提交信息里说明原因。
+> 最后更新：2026-12-09（第 3 版：重新定义为“可选启用的认证增强插件”，删除 boot_token）
 
 ---
 
-## 1. 目标与非目标
+## 1. 定义
 
-### 1.1 目标
+**dsh-gateway-totp 是一个可选启用的 TOTP 认证增强插件。**
 
-DSH Web 是单人使用的公网部署，默认的“带 token 的 URL + 30 天 cookie”认证有两个问题：换浏览器时 cookie 不存在、入口不可用；token 一旦被记录就在其生命周期内等同于永久凭据。本插件在 DSH 前面加一道**基于 TOTP 的前置认证**：
+它不改变 DSH 的默认行为。插件开启后：
 
-- 未绑定任何 TOTP 时，唯一的进站方式是**绑定页**（由每次进程启动随机生成的 boot_token 开门）；
-- 绑定后，进站必须通过**验证页**（TOTP 6 位码 + 有效期选择）；
-- cookie 的有效期由用户在登录时选择；
-- DSH 重启后，TOTP 绑定保留，所有 cookie 全部失效；
-- 不配置本插件时，DSH 保持原生行为，用户无感。
+- 在 DSH 设置里提供一个 **Gateway TOTP** 配置卡片，用户在该卡片里扫码绑定 TOTP；
+- 一旦完成绑定，认证模式从 DSH 原生的「启动 token + 长期 cookie」**切换为「TOTP + 按需有效期的会话 cookie」**；
+- 绑定之前，插件不接管任何认证——等同于未启用。
 
-### 1.2 非目标（本轮明确不做）
+一句话：**插件是认证模式的开关，TOTP 是切换后的认证方式。**
 
-- **Passkey / WebAuthn**：已评估，不做。
-- **微信 / 支付宝扫码登录**：需要企业主体、已备案回调域名与开放平台审核，成本与锁死风险都不在插件能力范围内，不做。
-- **OIDC 通用插槽**：没有需求，不预留。
-- **多用户 / 角色权限**：DSH 是单人使用，不做。
-- **改动 DSH 本体（monkey-patch 服务方法、修改 `node_modules`）**：不做，见 §7 风险。
+### 1.1 启用条件
 
----
+判定依据只有两个：
 
-## 2. 启用判定
+1. **插件行是否启用**（DSH 插件机制：`plugin_manager` 的 enabled 状态 / Loader 行是否加载）；
+2. **是否已完成 TOTP 绑定**（持久化状态：`factors` 数组是否非空）。
 
-### 2.1 启用条件
-
-插件行存在且部署文件可读、格式合法时启用。部署文件默认路径：
-
-```text
-$DSH_HOME/gateway-totp.yml    # 默认 ~/.dsh/gateway-totp.yml
-```
-
-字段：
-
-| 字段 | 必填 | 默认 | 说明 |
-|---|---|---|---|
-| `site_origin` | 是 | — | 浏览器实际访问的根，必须 `https://` 开头，例如 `https://dsh.sxyz.top`。用于 cookie 的 `Secure` 判定、HTTPS 强制检查、以及公开 URL 的拼接。 |
-| `rp_trusted_proxies` | 否 | `['127.0.0.1', '::1']` | 允许其 `X-Forwarded-Proto` / `X-Real-IP` 被采信的代理地址（CIDR 或单 IP）。只接受来自这些地址的转发头。 |
-| `session_default` | 否 | `session` | 验证页下拉的默认项：`session` / `1d` / `7d` / `30d`。 |
-| `totp_issuer` | 否 | `DSH` | `otpauth://` URI 里的 issuer 字段。 |
-| `totp_digits` | 否 | `6` | 仅接受 6 或 8，默认 6。 |
-| `totp_period` | 否 | `30` | 秒，仅接受 30 或 60。 |
-| `totp_window` | 否 | `1` | 校验容差（前后各 N 个周期）。 |
-| `max_failures` | 否 | `5` | 同一来源 IP 连续失败达到该次数后锁定。 |
-| `lockout_seconds` | 否 | `900` | 锁定时长。 |
-
-**没有部署文件 → 插件不启用，零改动走 DSH 原生认证。** 部署文件里没有 `boot_token` 这个字段——boot_token 不落盘，见 §4。
-
-### 2.2 加载时校验
-
-启动时校验，任一失败令**插件初始化失败**（fiber 失败），而不是静默降级：
-
-1. 部署文件不存在 → 不启用（不报错）。
-2. `site_origin` 缺失、非 `https://`、或带路径/查询 → 拒绝。
-3. 数值字段越界 → 拒绝。
-4. 本机 `webServer.protocol` 不是 `http:` 且 `site_origin` 指向本进程自身 → 拒绝（避免双重 TLS 配置混淆）。
-
-部署文件**只在插件激活时读取一次**。修改需要重载插件或重启进程。这是有意为之：认证配置不该被运行期改写。
-
----
-
-## 3. 状态机
-
-插件维护一个持久状态：`factors`（已绑定的 TOTP 因子列表，本轮长度恒为 0 或 1；数据结构按数组设计，便于以后加第二个因子而不改存储格式）。
-
-```
-启动
- ├─ 部署文件不存在 ─────────────────→ 插件不加载，DSH 原生认证
- └─ 部署文件存在
-     ├─ factors.length === 0
-     │    ├─ 请求带（或经 cookie 持有）本进程有效 boot_token → 绑定页
-     │    └─ 否则                                          → 302 到绑定页提示「需要启动 token」
-     └─ factors.length >= 1
-          ├─ 网关会话 cookie 有效且未过期 → 放行
-          └─ 否则                          → 验证页
-```
-
-### 3.1 页面与入口条件
-
-| 状态 | 可达页面 | 入口条件 |
+| 插件行 | TOTP 绑定 | 认证行为 |
 |---|---|---|
-| `factors == 0` | `/__dsh_gate__/bind` | 必须携带本进程有效的 boot_token（query 或一次性 cookie） |
-| `factors == 0` | 其余一切 | 302 到 `/__dsh_gate__/bind?need_token=1` |
-| `factors >= 1` | `/__dsh_gate__/verify` | 无额外条件（所有未认证请求都到这里） |
-| `factors >= 1` | 其余一切 | 302 到 `/__dsh_gate__/verify?next=<原路径>` |
-| 已登录（cookie 有效） | 全站 + `/__dsh_gate__/manage`（改绑） | cookie 有效 |
-| 已登录 | 带 boot_token 访问 `/__dsh_gate__/bind` | 允许（改绑无需重新过验证页，因为已登录） |
+| 关闭 | — | DSH 原生认证，插件不存在 |
+| 开启 | 否 | **仍走 DSH 原生认证**（未绑定 ≠ 接管），设置里出现绑定卡片 |
+| 开启 | 是 | **TOTP 认证**：未认证访问 → 验证页 |
 
-### 3.2 boot_token 在已绑定状态下的行为
+**没有部署文件，没有 boot_token，没有独立的绑定页。** 插件配置（issuer、有效期默认值、锁定阈值等）放在插件行的 `config` 里，由 DSH 配置机制管理。
 
-**已绑定时，boot_token 不提供任何额外能力**：带 token 的 URL 只会落到验证页，与不带 token 完全一样。token 的实际作用只剩一个：登录之后，验证页可以把用户导向 `/__dsh_gate__/bind` 去改绑（如果没有 token 也照样可以在设置页改绑，见 §6.3）。
+### 1.2 非目标
 
-这条是与用户确认后的定稿（选项 B）：启动日志**始终**打印带 `?token=` 的 URL，即使已绑定 TOTP。理由是部署关闭了自动打开浏览器，新设备需要日志里的 URL 才能到达入口。风险由“已绑定时 token 不能免验证”兜住。
-
----
-
-## 4. boot_token
-
-### 4.1 生成与生命周期
-
-- **不落盘**：部署文件里没有、持久化存储里没有。
-- 每次**进程启动**由插件在激活时用 `crypto.randomBytes(32)` 生成一次，进程生命周期内不变。
-- 进程内可**反复使用**：改绑、加因子都靠它；不做“用过即废”。
-- 进程重启后旧 token 自然失效（内存丢失），新 token 重新生成并打印。
-- 打印时机：插件激活完成后，向 stdout 打印一行：
-
-  ```text
-  dsh-gateway-totp: http(s)://<site_origin>/?token=<token>
-  ```
-
-  同时通过 DSH 的 shell 环境变量注入 `DSH_GATEWAY_URL`（可选，方便 shell 里的命令引用）。
-
-### 4.2 校验规则
-
-- 只在**绑定页入口**接受 token（`GET /__dsh_gate__/bind?token=...`，或 `POST /__dsh_gate__/bind` 时由服务端下发的一次性表单 cookie）。
-- 常量时间比较。
-- 通过后 303 到不含 token 的 `/__dsh_gate__/bind`，并下发一个 `HttpOnly; SameSite=Strict` 的短时 cookie（10 分钟）证明“本浏览器已持有 token”，避免刷新页面就要重新带 token。
-- 缺 token → 显示“需要启动 token”的静态页，不会暴露任何其他信息。
+- Passkey / WebAuthn、微信 / 支付宝扫码、OIDC 通用 provider：不做。
+- 多用户、角色权限：DSH 是单人使用，不做。
+- 修改 DSH 本体（monkey-patch 服务、改 `node_modules`）：不做。
+- 页面上的自助恢复：不提供（见 §7.3）。
 
 ---
 
-## 5. 页面
+## 2. 状态机
 
-统一前缀 `/__dsh_gate__/`，全部由插件自己处理，不经过 DSH 的静态资源兜底。
+`factors`（绑定状态）在插件内持久保存。本轮为 0 或 1 项（数据结构按数组设计，便于以后扩展）。
 
-### 5.1 绑定页 `/__dsh_gate__/bind`
+```
+插件关闭 ─────────────────────────→ DSH 原生认证（插件不参与）
 
-流程：
+插件开启
+  ├─ factors === 0（未绑定）
+  │    └─ 完全不接管认证：所有请求交给 DSH 原生机制
+  │       （带 token 的 URL → 原生 cookie；401 等行为与原生一致）
+  │       + 设置页里出现「绑定 TOTP」卡片
+  └─ factors >= 1（已绑定）
+       ├─ 会话 cookie 有效且未过期 → 放行
+       └─ 否则                    → 验证页
+```
 
-1. 展示二维码：`otpauth://totp/<issuer>:<account>?secret=<base32>&issuer=<issuer>&algorithm=SHA1&digits=<n>&period=<n>`。
-   - 二维码用服务端生成的 SVG（不引入第三方 CDN，不依赖图片服务）。
-   - 旁边提供**手输密钥**：显示 base32 secret（分组展示）与完整 URI 的复制按钮。
-2. 用户用认证器 App 扫码或手输，得到 6 位码。
-3. 用户在页面输入 6 位码提交 `POST /__dsh_gate__/bind`。
-4. 服务端校验（§6.1），通过后：
-   - 持久化 secret；
-   - **签发会话 cookie，直接进站**（303 到 `/`）；
-   - 这是定稿行为：刚输过一次码，不再让用户重复输。
-5. 校验失败：提示剩余尝试次数，超过 `max_failures` 锁定（§8）。
+### 2.1 三个界面
 
-注意：**secret 在用户确认之前就生成并展示在二维码里**。若用户扫完码但没来得及输码就离开，这个 secret 从未生效，绑定页下次会生成新的；不存在“半绑定”状态。
+| 界面 | 位置 | 何时出现 |
+|---|---|---|
+| **绑定卡片** | DSH 设置页，`settings.section` | 插件开启且未绑定 |
+| **管理卡片** | DSH 设置页，同一条目 | 插件开启且已绑定（显示绑定时间、最后使用时间；提供重新绑定与解除绑定） |
+| **验证页** | `/__dsh_gate__/verify` | 插件开启、已绑定、当前请求未认证 |
 
-### 5.2 验证页 `/__dsh_gate__/verify`
-
-1. 显示 6 位码输入框 + 有效期下拉：
-   - `session` —— 本次会话（关闭浏览器或 DSH 重启即失效）
-   - `1d` / `7d` / `30d` —— 天
-2. 提交 `POST /__dsh_gate__/verify`，带上原路径 `next`。
-3. 通过 → 签发 cookie，303 到 `next`（只接受站内相对路径，拒绝绝对 URL 与 `//` 开头，防开放重定向）。
-4. 失败 → 同一页面显示错误与剩余次数；锁定后显示解锁时间。
-
-### 5.3 改绑页 `/__dsh_gate__/manage`
-
-- 需要有效会话 cookie。
-- 显示当前绑定的因子（TOTP：绑定时间、最后使用时间）。
-- 操作：**重新绑定**（要求先输入当前 6 位码 → 进入与绑定页相同的二维码流程 → 覆盖）。
-- **解除绑定**（要求先输入当前 6 位码 → 二次确认弹窗）。解除后 `factors` 归零，所有会话 cookie 立即失效，系统回到“未绑定”状态，只能靠 boot_token 重新入口。
-- 同时可从 DSH 设置页进入（§6.3）。
+没有独立的“绑定页”。绑定的全部流程发生在 DSH 设置页内——用户先用 DSH 原生认证进站，再点开设置去绑定。这保证**所有绑定操作都发生在已认证的会话里**，不需要任何额外的入口守卫。
 
 ---
 
-## 6. 认证实现细节
+## 3. 绑定流程
 
-### 6.1 TOTP 校验
+触发：用户进入 DSH → 设置 → **Gateway sign-in** 卡片 → 「绑定 TOTP」。
 
-- RFC 6238：HMAC-SHA1(secret, T)，动态截断取 31 位，模 10^digits。
-- 容差 `totp_window`（默认 1），即接受 T−1、T、T+1 三个窗口。
-- **防重放**：记录最后一次成功使用的步长 `lastStep`，同一或更早的步长再次提交一律拒绝（即使仍在容差内）。
-- **防暴力**：按来源 IP 计数（§8）。来源 IP 取 `X-Real-IP` / `X-Forwarded-For` 的**最右侧**值，且仅当直连对端在 `rp_trusted_proxies` 内时才采信；否则用 socket 地址。
-- 时间窗内多个有效码（用户输错一个、再输正确的）不影响；只有“成功过”的步长会被记录。
+1. 前端调用 `POST /gwapi/gateway-totp/bind/begin`。服务端生成 32 字节随机 secret，暂存于内存（10 分钟），返回：
+   - `otpauth://totp/<issuer>:<account>?secret=<base32>&issuer=<issuer>&algorithm=SHA1&digits=6&period=30`
+   - base32 secret（供手输）
+2. 卡片用服务端渲染的 SVG 显示二维码，同时提供「显示密钥」与复制按钮。
+3. 用户用认证器 App 扫码或手输，把得到的 6 位码填回卡片，提交 `POST /gwapi/gateway-totp/bind/finish`。
+4. 服务端校验（§4.1），通过后执行**认证模式切换**（§5）：
 
-### 6.2 会话 cookie
+   a. 持久化 `factors = [{ kind: 'totp', secret, createdAt, lastUsedAt }]`；
+   b. **作废 DSH 原生认证**：删除 `.credentials.yaml` 中 `client-connection/browser-session` 记录（原生 cookie 的签名密钥）。所有已签发的原生 cookie 立即失效，包括当前浏览器——所以紧接着；
+   c. 为当前浏览器签发一个 TOTP 会话 cookie（默认 7 天），用户无需再次输入；
+   d. 返回成功，卡片切换为管理视图。
+
+5. 失败：提示剩余尝试次数（§6）。
+
+「重新绑定」与「解除绑定」在管理卡片里，均要求先输入当前有效的 6 位码。
+
+---
+
+## 4. 认证实现
+
+### 4.1 TOTP 校验
+
+- RFC 6238：HMAC-SHA1(secret, T)，动态截断取 31 位，模 10^digits（默认 6 位 / 30 秒）。
+- 容差：接受 T−1、T、T+1 三个窗口。
+- **防重放**：记录最后一次成功使用的步长，同一或更早的步长再次提交一律拒绝。
+- **防暴力**：按来源 IP 计数，达到 `max_failures`（默认 5）锁定 `lockout_seconds`（默认 900 秒）。计数持久化到 `$DSH_HOME/storages/gateway-totp/attempts.json`（0600），**进程重启不清零**，否则重启即可绕过锁定。
+- 时间来源只有本机时钟；不依赖网络。部署机器需要 NTP 同步。
+
+### 4.2 会话 cookie
 
 - 名称：`dsh-gw-session`
 - 值：`v1.<base64url(payload)>.<base64url(HMAC-SHA256(secret, body))>`
 - payload：
 
   ```json
-  { "v": 1, "iat": 1730000000, "exp": 1730000000, "kind": "session" | "1d" | "7d" | "30d", "epoch": "<processId>" }
+  { "v": 1, "iat": 1730000000, "exp": 1730000000, "ttl": "session" | "1d" | "7d" | "30d", "epoch": "<随机串>" }
   ```
 
-- `epoch`：进程启动时生成的随机串。**校验时要求与当前进程的 epoch 相等**——这保证进程重启后旧 cookie 全部失效，与签名密钥更换形成双保险。
-- 属性：`HttpOnly; SameSite=Strict; Path=/`；当 `site_origin` 是 `https://` 时加 `Secure`。注意：DSH 认为自己是 http（TLS 在 caddy 终止），所以**不能**用 `webServer.protocol` 判断，必须用配置的 `site_origin`。
-- 有效期：
+- `epoch`：进程启动时生成，校验时必须与当前进程一致。与签名密钥更换形成双保险，保证**进程重启后旧 cookie 全部失效**。
+- 签名密钥：每次进程启动 `randomBytes(32)` 生成，**不持久化**。
+- 属性：`HttpOnly; SameSite=Strict; Path=/`，加 `Secure`（当插件配置的 `secure` 为真，默认真——因为公网部署必然经过 TLS 代理）。
+  - 注意：DSH 认为自己是 http（TLS 在代理上终止），所以**不能**用 `webServer.protocol` 判断，用插件配置。
 
-  | 选项 | exp |
-  |---|---|
-  | `session` | 不写 `Max-Age`/`Expires`（浏览器会话 cookie，关浏览器即失效）；`exp` 仍写入服务端，取 12 小时上限，防止“浏览器会话”被浏览器恢复功能无限延长 |
-  | `1d` / `7d` / `30d` | `iat + N × 24h`，写 `Max-Age` 与 `Expires` |
+| 有效期选项 | exp | Cookie 属性 |
+|---|---|---|
+| `session`（默认） | 服务端 12 小时上限 | 不写 `Max-Age`/`Expires`，浏览器会话 cookie |
+| `1d` / `7d` / `30d` | iat + N×24h | 写 `Max-Age` 与 `Expires` |
 
-- 签名密钥：每次进程启动 `crypto.randomBytes(32)` 重新生成，**不持久化**。进程重启 = 旧 cookie 全部无效。
+### 4.3 验证页 `/__dsh_gate__/verify`
 
-### 6.3 与 DSH 的衔接
-
-网关是 DSH 前面的独立层。浏览器的两个请求面都要受控：
-
-- **页面与静态资源**：插件接管 webserver 的兜底（`registerFallback` 的装饰层，见 §7.2），未认证请求 302 到验证页或绑定页，替代 DSH 原生的 401。
-- **`/api/*` 与 WebSocket**：DSH 的原生路由先于兜底命中，插件无法拦截。因此插件**提供自己的通道**：
-  - `POST /gwapi/<endpoint>` —— 网关会话校验后，用 `ctx.connection.createPeer({ principal: { kind: 'owner' } })` 建原生 Peer，走 Gateway 的进程内 invoke 转发；
-  - `WS /gwstream` —— 插件自己 `registerUpgrade`，握手时校验会话 cookie；
-  - 通过 `webserver/index-inject` 在页面 `<head>` 注入 `window.__DSH_TRANSPORT__`，把浏览器传输改道到上述两条路径。
-- 这样原生 `/api`、`/connect`、`/api/remote.mux` 不再被浏览器使用；它们的残余暴露面与缓解见 §9。
-
-### 6.4 设置页（Client 侧）
-
-- 注册到 `settings.section`，id `gateway-totp`。
-- 展示：绑定状态、绑定时间、最后使用时间。
-- 操作：去改绑页、解除绑定（解除前要求输入当前 6 位码，与 §5.3 相同）。
-- 所有文案走 Client locale，不硬编码中文。
+1. 输入 6 位码 + 有效期下拉（`session` / `1d` / `7d` / `30d`）。
+2. 提交 `POST /__dsh_gate__/verify`，带原路径 `next`。
+3. 通过 → 签发 cookie → 303 到 `next`（只接受以单个 `/` 开头的站内相对路径，拒绝 `//`、`\` 与绝对 URL，防开放重定向）。
+4. 失败 → 同页显示错误与剩余次数；锁定后显示解锁时间。
 
 ---
 
-## 7. 实现结构
+## 5. 认证模式切换（核心行为）
 
-### 7.1 插件目录
+这是本插件真正的“接管”点。切换发生在**绑定成功的那一刻**，且只做一次：
+
+| 步骤 | 动作 | 目的 |
+|---|---|---|
+| 1 | 持久化 TOTP 因子 | 让 `factors` 非空，后续启动进入 TOTP 模式 |
+| 2 | 删除 `.credentials.yaml` 中 `client-connection/browser-session` | 让所有已签发的 DSH 原生 cookie 立即失效（验签失败），包括其他浏览器与设备 |
+| 3 | 为当前浏览器签发 TOTP 会话 cookie | 用户不必再输一次码 |
+
+反向切换（解除绑定）：
+
+| 步骤 | 动作 | 目的 |
+|---|---|---|
+| 1 | 删除 `factors` | 回到未绑定状态 |
+| 2 | 清除所有 `dsh-gw-session` cookie（浏览器端无法直接清他人，靠签名密钥更换） | 已签发的 TOTP 会话立即失效 |
+| 3 | 恢复 DSH 原生机制 | DSH 下次启动会重新生成 `client-connection/browser-session`，用户用启动日志里的带 token 的 URL 进站 |
+
+> 说明：第 2 步只能删除本机存的那条记录。其他设备上的 cookie 本身删不掉，但它们携带的签名值与密钥不再匹配，验签必然失败——效果等同失效。
+
+---
+
+## 6. 与 DSH 的衔接
+
+已绑定时，插件需要在两周面上接管认证：
+
+- **页面与静态资源**：接管 webserver 的兜底（`registerFallback` 的装饰层，见 §8.2）。未认证请求 302 到验证页，替代 DSH 原生的 401。配置项也可让插件**只在 index 上接管**，其余静态资源仍公开（DSH 原生行为）。
+- **`/api/*` 与 WebSocket**：DSH 的具名路由先于兜底命中，插件无法拦截（纯插件限制）。插件的做法是**提供自己的通道**：
+  - `POST /gwapi/<endpoint>` —— 会话校验后，用 `ctx.connection.createPeer({ principal: { kind: 'owner' } })` 建原生 Peer，走 Gateway 的进程内 invoke 转发；
+  - `WS /gwstream` —— 插件自己 `registerUpgrade`，握手时校验会话 cookie；
+  - 通过 `webserver/index-inject` 在 `<head>` 注入 `window.__DSH_TRANSPORT__`，把浏览器传输改道到上述两条路径。
+
+未绑定或插件关闭时，以上全部不生效，DSH 完全原生。
+
+### 6.1 启动 URL 的处理
+
+已绑定时，DSH 原生打印的 `?token=` URL 仍然可被 `/connect` 与 `/api` 使用（纯插件拦不住，§9.1）。缓解方式：已绑定时插件**把 DSH 打印的 URL 改为不带 token 的形式**（通过 `webServer/index-inject` 或启动行拦截，实现时实测确定），避免日志里出现可绕过 TOTP 的凭据。未绑定时保留原生打印（它是入口）。
+
+---
+
+## 7. 存储
+
+| 数据 | 位置 | 说明 |
+|---|---|---|
+| TOTP 因子（secret、绑定时间、最后使用时间、最后步长） | `ctx.credentials` 记录 `gateway-totp/totp`，`kind: 'grant'` | 随 `.credentials.yaml`，0600 |
+| 失败计数与锁定时间 | `$DSH_HOME/storages/gateway-totp/attempts.json`，0600 | 高频写入，不能放 credentials 记录（每次写入会重写整份 YAML） |
+| 绑定过程中的临时 secret | 进程内存，10 分钟 | 不落盘 |
+| 会话签名密钥 | 进程内存 | 不落盘，重启即换 |
+
+### 7.1 存储不加密
+
+`.credentials.yaml` 是纯文本 YAML，**不加密**〔已核实〕，仅靠 0600/0700 权限保护。因此：
+
+- 本机同 uid 的进程可读 TOTP secret；
+- **备份 `.credentials.yaml` 等于备份所有凭据**，需妥善保管备份。
+
+### 7.2 插件配置项
+
+放在插件行的 `config`：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `issuer` | `DSH` | `otpauth://` 的 issuer 字段 |
+| `accountLabel` | `owner` | `otpauth://` 的账号名 |
+| `secureCookie` | `true` | 是否给 cookie 加 `Secure`（公网部署保持 true） |
+| `interceptStatic` | `false` | 是否连静态资源也要求认证（默认 false，与 DSH 原生一致） |
+| `defaultTtl` | `session` | 验证页下拉默认项 |
+| `cookieName` | `dsh-gw-session` | 会话 cookie 名 |
+| `maxFailures` | `5` | 连续失败上限 |
+| `lockoutSeconds` | `900` | 锁定时长 |
+
+### 7.3 恢复（认证器丢失）
+
+不提供页面自助恢复（那等于削弱认证强度）。本机操作步骤：
+
+1. 编辑 `~/.dsh/.credentials.yaml`，删除 `gateway-totp/totp` 记录；
+2. 重启 DSH；
+3. 回到“未绑定”状态，用 DSH 原生带 token 的 URL 进站，再重新绑定。
+
+---
+
+## 8. 实现结构
+
+### 8.1 目录
 
 ```text
 dsh-gateway-totp/
@@ -232,54 +225,38 @@ dsh-gateway-totp/
 ├── client.js             # Client 入口：__ModuleLoader__ 工厂
 ├── lib/
 │   ├── host/
-│   │   ├── config.js     # 部署文件读取与校验
-│   │   ├── boot-token.js # boot_token 生成、打印、校验
 │   │   ├── totp.js       # RFC 6238 + 防重放
 │   │   ├── session.js    # cookie 签发/校验、epoch
-│   │   ├── store.js      # ctx.credentials 读写 + 高频状态文件
-│   │   ├── pages.js      # 绑定页/验证页/改绑页 HTML
+│   │   ├── store.js      # credentials 记录 + 尝试计数
+│   │   ├── mode.js       # 绑定状态读取、认证模式切换（§5）
+│   │   ├── pages.js      # 验证页 HTML
 │   │   ├── qr.js         # otpauth:// URI → SVG 二维码
-│   │   ├── routes.js     # /__dsh_gate__/*、/gwapi/*、/gwstream
+│   │   ├── routes.js     # /__dsh_gate__/verify、/gwapi/*、/gwstream
 │   │   ├── fallback.js   # 兜底装饰层
-│   │   └── transport.js  # __DSH_TRANSPORT__ 注入
+│   │   └── transport.js  # __DSH_TRANSPORT__ 注入与启动 URL 处理
 │   └── client/
-│       └── settings.js   # 设置页段落
+│       └── settings.js   # 设置卡片：绑定 / 管理
 ├── locale/
 │   ├── en.json
 │   └── zh.json
 ├── icon.svg
-├── docs/
-│   └── design.md
+├── docs/design.md
 └── README.md
 ```
 
-### 7.2 兜底接管
+### 8.2 兜底接管
 
-`dsh-host-frontend-static` 用 `registerFallback` 占了唯一的兜底席位，且二次注册会抛错。插件在它**之后**激活，读取出它已注册的 fallback，再用自己的 fallback 注册取代（保留 disposer 顺序，卸载时还原）。这样：
+`dsh-host-frontend-static` 占用唯一的 fallback 席位。插件在它**之后**激活，取出已注册的 fallback，用自己的实现取代（保留 disposer，卸载时还原）：
 
-- 已认证请求：交给原 fallback，行为与原生一致；
-- 未认证请求：由网关页面接管，不调用 DSH 的 `authorizeIndex`（也就不认原生 cookie）。
+- 未绑定或插件关闭：直接调用原 fallback，行为与原生一致；
+- 已绑定且已认证：调用原 fallback；
+- 已绑定且未认证：302 到验证页，不调用 `ctx.connection.authorizeIndex`（不认原生 cookie）。
 
-依赖顺序由 `cordis.patch.yml` 的行位置保证：本插件行放在 `frontend-static` 之后。
+### 8.3 加载
 
-### 7.3 加载方式
-
-- `package.json` 声明 `dsh.bundle.patch` 与 `dsh.client`。
-- 通过 Plugin Manager 的 `install_bundle` 传入本目录绝对路径安装；不手写 profile 的 `package.json` / `cordis.patch.yml`。
-- 不配置部署文件时，安装本插件不改变任何行为。
-
----
-
-## 8. 防滥用
-
-| 措施 | 规则 |
-|---|---|
-| 失败计数 | 按来源 IP，`max_failures`（默认 5）次失败后锁定 `lockout_seconds`（默认 900）秒 |
-| 计数存储 | `$DSH_HOME/storages/gateway-totp/attempts.json`，0600，进程重启不清零（否则重启即可绕过锁定） |
-| 表单 CSRF | 每个表单带一次性 token（会话前缀 + 时间戳），服务端校验后失效 |
-| 开放重定向 | `next` 只接受以单个 `/` 开头、且不含 `//` 与 `\` 的相对路径 |
-| 响应头 | 页面响应带 `Cache-Control: no-store`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY` |
-| 日志 | 不记录 token、secret、cookie 值；只记录“来自某 IP 的验证失败” |
+- `package.json` 声明 `dsh.bundle.patch` 与 `dsh.client`；
+- 通过 Plugin Manager `install_bundle` 传入本目录绝对路径；
+- 插件关闭即完全退出认证链。
 
 ---
 
@@ -287,60 +264,39 @@ dsh-gateway-totp/
 
 ### 9.1 原生 launch token 仍可直连 `/api`
 
-DSH 的 `/api/*`、`/connect`、`/api/remote.mux` 是具名路由，先于兜底命中，纯插件无法拦截。**如果启动日志里的 `?token=` 被外传，持有者可以绕过本插件直连 `/api`。**
+DSH 的 `/api/*`、`/connect`、`/api/remote.mux` 是具名路由，先于兜底命中，纯插件无法拦截。已绑定时，如果启动日志里的 `?token=` 被外传，持有者可以绕过 TOTP 直连 API。
 
-缓解措施：
+缓解：
 
-1. 文档与 README 明确警告不要把带 token 的 URL 外传、不要提交进仓库；
-2. 部署配置里把 `cookieMaxAgeDays` 调小，降低原生 cookie 的寿命；
-3. 若将来允许修改上游，最小补丁为给 `dsh-host-webserver` 增加 HTTP 与 upgrade 的 interceptor 链（约 35 行），见 §10。
+1. 已绑定时改为打印不带 token 的 URL（§6.1）；
+2. README 明确警告不要把带 token 的 URL 外传；
+3. 若将来允许最小上游补丁（约 35 行，为 webserver 增加 interceptor 链），可彻底消除。
 
-这是一个**接受的已知缺口**，不是本插件能消除的。
+这是一个**接受的已知缺口**。
 
-### 9.2 存储不加密
+### 9.2 删除原生签名密钥的影响
 
-`.credentials.yaml` 是纯文本 YAML，权限 0600/0700，**不加密**〔已核实〕。TOTP secret 存放在这里：
+绑定成功时删除 `client-connection/browser-session`，会使**同一时刻所有浏览器上的原生 cookie 立刻失效**。单人使用场景下无实际影响，但需要知道这是有意为之。
 
-- 本机同 uid 的进程可读；
-- **备份 `.credentials.yaml` 等于备份所有凭据**，需要意识到这一点并妥善保管备份。
+### 9.3 时钟漂移
 
-### 9.3 进程被强杀时状态一致
-
-`epoch` 与签名密钥都在内存，强杀重启后一切重置——这正是期望行为，不会产生“半失效”的 cookie。
-
-### 9.4 锁死风险
-
-- 用户丢失认证器 App 且没有任何恢复手段时，只能删除 `factors` 记录（本机操作）：从 `$DSH_HOME/.credentials.yaml` 删除 `gateway-totp/totp` 记录，然后重启，系统回到未绑定状态，用新打印的 boot_token 重新绑定。
-- 该步骤写入 README 的“恢复”章节。**不提供页面上的自助恢复**（那等于削弱认证）。
+TOTP 依赖本机时钟。机器时钟偏差超过一个周期（30 秒）会导致登录失败，需保证 NTP 正常。
 
 ---
 
-## 10. 未来可选的极小上游补丁（本仓库不实施）
+## 10. 验收标准
 
-若将来允许修改 DSH 本体，约 35–60 行的补丁可以让 §9.1 的缺口消失：
-
-1. `dsh-host-webserver`：增加 `registerInterceptor(handler)`，HTTP 请求在查具名路由前经过一条可组合的拦截链；upgrade 同样接入。
-2. `dsh-client-connection`：`admit` 增加 `setAdmitter(fn)`，返回 `undefined` 时走原逻辑。
-
-在此之前，本插件保持纯插件实现。
-
----
-
-## 11. 验收标准
-
-实现完成后必须通过以下手工与自动检查：
-
-1. 无部署文件：安装插件，DSH 行为与安装前一致（原生 token 认证可用）。
-2. 有部署文件、未绑定：访问 `/` 得到绑定页（需 boot_token），扫码绑定后直接进站。
-3. 重启进程：无需绑定，直接出现验证页；输入 6 位码 + 选择 `1d` 后进站。
-4. 重启进程：之前的 cookie 失效，必须重新验证。
-5. 四个有效期选项的表现与 §6.2 一致（重点验证 `session` 关闭浏览器即失效）。
-6. 连续输错 5 次：锁定 15 分钟；重启进程后仍锁定。
-7. 解除绑定：所有会话立即失效，回到未绑定状态，需要 boot_token。
-8. 已登录时带 token 访问：直接进站（不需要重新验证）；未登录且已绑定时带 token：仍然只到验证页。
+1. **插件关闭**：DSH 行为与未安装一致。
+2. **插件开启、未绑定**：访问站点仍是 DSH 原生认证；设置里出现绑定卡片。
+3. **绑定成功**：当前浏览器直接进站；其他浏览器上的原生 cookie 失效。
+4. **重启进程**：TOTP 保留，出现验证页；输入 6 位码 + 选 `1d` 后进站。
+5. **四个有效期**：`session` 关闭浏览器即失效；`1d`/`7d`/`30d` 按各自期限。
+6. **连续输错 5 次**：锁定 15 分钟；重启进程后仍锁定。
+7. **解除绑定**：回到未绑定状态，DSH 原生认证恢复可用。
+8. **已绑定时**：启动日志不打印带 token 的 URL。
 
 ---
 
-## 12. 待定 / 开放问题
+## 11. 待定
 
-（当前无。所有决策已与用户确认。）
+（当前无。所有决策已与用户确认：Passkey 不做、微信/支付宝不做、OIDC 不做、纯插件、绑定入口在设置页、无 boot_token。）

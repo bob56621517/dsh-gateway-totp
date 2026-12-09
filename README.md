@@ -1,65 +1,51 @@
 # dsh-gateway-totp
 
-DeepSeek Harness Web 的 TOTP 前置认证网关插件。
+DeepSeek Harness Web 的可选 TOTP 认证增强插件。
 
 ## 这是什么
 
-DSH 默认用"每次启动打印的带 token 的 URL + 30 天签名 cookie"认证。本插件在它前面加一道基于 TOTP 的认证：
+DSH 默认用「每次启动打印的带 token 的 URL + 长期签名 cookie」认证。本插件提供一种**可选**的增强：
 
-- **未绑定**：只能通过启动日志里打印的、带 `?token=` 的 URL 进入绑定页，扫码（或手输密钥）绑定 TOTP 后直接进站。
-- **已绑定**：打开页面必须输入 6 位 TOTP 码，并可选择本次会话 / 1 天 / 7 天 / 30 天的 cookie 有效期。
-- **DSH 重启**：TOTP 绑定保留，所有 cookie 全部失效，必须重新验证。
-- **不配置部署文件**：插件完全不生效，DSH 使用原生认证，用户无感。
+- **插件关闭**，或**插件开启但未绑定 TOTP**：完全不改变 DSH 行为，等同插件不存在。
+- **插件开启且完成 TOTP 绑定后**：认证切换为 TOTP。打开站点必须输入 6 位动态码，并可选择 cookie 有效期（本次会话 / 1 天 / 7 天 / 30 天）。
+- **DSH 重启后**：TOTP 绑定保留，所有 cookie 失效，必须重新验证。
 
-## 安装
+一句话：**插件是认证模式的开关，TOTP 是切换后的认证方式。**
 
-1. 把本仓库目录安装到 DSH profile：
+## 安装与启用
 
-   ```text
-   Plugin Manager → install_bundle，target 传本目录的绝对路径
-   ```
-
-2. 创建部署文件 `~/.dsh/gateway-totp.yml`（即 `$DSH_HOME/gateway-totp.yml`）：
-
-   ```yaml
-   site_origin: https://dsh.sxyz.top
-   totp_issuer: DSH
-   session_default: session
-   ```
-
-   `site_origin` 必须是浏览器实际访问的 `https://` 根。
-
-3. 重启 DSH。启动日志里会出现：
-
-   ```text
-   dsh-gateway-totp: https://dsh.sxyz.top/?token=<boot_token>
-   ```
-
-4. 用这个 URL 打开绑定页，扫码绑定认证器 App，输入 6 位码，进站。
+1. 安装插件：Plugin Manager → install_bundle，target 传本目录的绝对路径。
+2. 插件默认关闭，按需启用。
+3. 启用后，DSH 设置里会出现 **Gateway sign-in** 卡片。
 
 ## 使用
 
-- 日常登录：打开站点 → 验证页 → 输入 6 位码 → 选择有效期 → 进入。
-- 改绑 / 解除绑定：DSH 设置页 → "Gateway sign-in" 段落；或登录后访问 `/__dsh_gate__/manage`。
-- 解除绑定后系统回到"未绑定"状态，需要重新从启动日志里的 URL 进入。
+1. 用 DSH 启动日志里的带 `?token=` 的 URL 正常进站（未绑定时认证仍是 DSH 原生机制）。
+2. 打开设置 → **Gateway sign-in** → 绑定 TOTP：扫二维码或手输密钥，输入 6 位码确认。
+3. 绑定成功的瞬间：
+   - 所有已签发的 DSH 原生 cookie 立即失效；
+   - 当前浏览器自动获得 TOTP 会话，无需重新输入；
+   - 之后每次打开站点都会进入验证页。
+4. 重新绑定 / 解除绑定：在同一个设置卡片里操作，需要先输入当前有效的 6 位码。
 
 ## 恢复：认证器丢失
 
 本插件不提供页面上的自助恢复（那会削弱认证强度）。本机操作：
 
-1. 编辑 `~/.dsh/.credentials.yaml`，删除 `gateway-totp/totp` 这条记录；
+1. 编辑 `~/.dsh/.credentials.yaml`，删除 `gateway-totp/totp` 记录；
 2. 重启 DSH；
-3. 从启动日志里新的带 `?token=` 的 URL 重新绑定。
+3. 回到未绑定状态，用 DSH 原生带 token 的 URL 进站，重新绑定。
 
 ## 安全注意事项
 
-- **不要把带 `?token=` 的启动 URL 外传、截图、提交进仓库**。启动 token 是 DSH 原生的凭据，持有它可以绕过本插件直连 `/api`（纯插件方案无法拦截原生 `/api` 路由，详见设计文档 §9.1）。
 - `.credentials.yaml` 不加密（仅 0600 权限），备份它等于备份所有凭据，请妥善保管备份。
-- 本插件假设 TLS 在上游代理（如 caddy）终止，并且代理保留 `Host` 头、传递真实的客户端 IP 头。
+- 本插件假设 TLS 在上游代理（如 caddy）终止，且代理保留 `Host` 头。
+- 已绑定时，插件会把启动 URL 改为不带 token 的形式，避免日志里出现可绕过 TOTP 的凭据。
+- TOTP 依赖本机时钟，请确保 NTP 正常。
 
 ## 设计文档
 
-行为契约、状态机、风险与缺口见 [docs/design.md](docs/design.md)。
+行为契约、状态机、认证模式切换与已知缺口见 [docs/design.md](docs/design.md)。
 
 ## 未做的功能
 
