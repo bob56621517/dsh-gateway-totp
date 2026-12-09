@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "title": { "en": "bob's DSH plugins", "zh": "bob 的 DSH 插件" },
+  "description": {
+    "en": "Self-hosted DeepSeek Harness plugins.",
+    "zh": "自部署的 DeepSeek Harness 插件。"
+  },
+  "plugins": [
+    {
+      "name": "dsh-gateway-totp",
+      "title": { "en": "Gateway TOTP sign-in", "zh": "网关 TOTP 登录" },
+      "description": {
+        "en": "Optional TOTP gate for the Web GUI: while unbound it changes nothing; once bound, sign-in requires a 6-digit code with a per-session or 1/7/30-day cookie lifetime, and every DSH restart invalidates all sessions.",
+        "zh": "可选的 Web GUI TOTP 前置认证：未绑定时不改变任何行为；绑定后登录需要 6 位动态码，可选本次会话或 1/7/30 天的 cookie 有效期，DSH 每次重启都会使所有会话失效。"
+      },
+      "icon": "icon.svg",
+      "author": "bob56621517",
+      "homepage": "https://github.com/bob56621517/dsh-gateway-totp#readme",
+      "repository": { "url": "https://github.com/bob56621517/dsh-gateway-totp" },
+      "versions": []
+    }
+  ]
+}
