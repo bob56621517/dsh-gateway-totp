@@ -12,11 +12,10 @@
 import { join } from 'node:path'
 import { AuthMode } from './lib/host/mode.js'
 import { AttemptStore, FactorStore } from './lib/host/store.js'
-import { SessionSigner, TTL_OPTIONS } from './lib/host/session.js'
+import { SessionSigner, TTL_OPTIONS, isSecureRequest } from './lib/host/session.js'
 import { GatewayRoutes, API_PREFIX, VERIFY_PATH } from './lib/host/routes.js'
 import { installFallbackDecoration } from './lib/host/fallback.js'
 import { withNativeCookie } from './lib/host/bridge.js'
-import { canInvalidateLaunchToken, invalidateLaunchToken } from './lib/host/launch-token.js'
 
 /** Services this plugin needs before it can serve anything. */
 export const inject = ['webServer', 'credentials', 'timer', 'connection']
@@ -43,13 +42,10 @@ export function resolveConfig(raw) {
   return {
     issuer: text(source.issuer, 'DSH'),
     accountLabel: text(source.accountLabel, 'owner'),
-    secureCookie: flag(source.secureCookie, true),
     cookieName: text(source.cookieName, 'dsh-gw-session'),
     defaultTtl: TTL_OPTIONS.includes(source.defaultTtl) ? source.defaultTtl : 'session',
     maxFailures: integer(source.maxFailures, 5, 1),
     lockoutSeconds: integer(source.lockoutSeconds, 900, 1),
-    rebindCooldownSeconds: integer(source.rebindCooldownSeconds, 60, 0),
-    invalidateLaunchToken: flag(source.invalidateLaunchToken, false),
     sessionMaxAgeHours: integer(source.sessionMaxAgeHours, 12, 1),
     locale: typeof source.locale === 'string' ? source.locale : undefined,
   }
@@ -132,7 +128,7 @@ export function apply(ctx, rawConfig) {
         request,
         response,
         sessionRemainingMs: session.exp * 1000 - Date.now(),
-        secure: config.secureCookie,
+        secure: isSecureRequest(request.headers),
       }),
       admittedPeer: () => ctx.connection?.browserPeer,
     })
@@ -161,9 +157,6 @@ export function apply(ctx, rawConfig) {
   // The bind path reloads Connection, which re-claims the seat and drops the
   // wrapper; re-wrap at once rather than waiting for the next watchdog tick.
   routes.onModeSwitched = () => { ensureDecoration() }
-  // Only wired when the Host exposes the token field; the bind path treats a
-  // missing invalidator as "leave the token alone" and reports it.
-  if (canInvalidateLaunchToken(root)) routes.tokenInvalidator = () => invalidateLaunchToken(root)
   // Expose the card's bearer to pages admitted through DSH's authentication.
   ctx.on('webserver/index-inject', (table) => {
     table.push({

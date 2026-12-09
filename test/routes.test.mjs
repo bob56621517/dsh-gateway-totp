@@ -205,7 +205,8 @@ await test('a correct code issues a cookie and redirects', async () => {
   assert.match(setCookie, /Max-Age=604800/u)
   assert.match(setCookie, /HttpOnly/u)
   assert.match(setCookie, /SameSite=Strict/u)
-  assert.match(setCookie, /Secure/u)
+  // A plain-HTTP request gets no `Secure`, or the browser would drop it.
+  assert.doesNotMatch(setCookie, /Secure/u)
   // The cookie authenticates a subsequent request.
   const cookie = setCookie.split(';')[0]
   assert.equal(routes.isAuthenticated(new Request('http://x/', { headers: { cookie } })), true)
@@ -455,16 +456,16 @@ await test('wrong methods on known endpoints are 404 or 405', async () => {
   assert.equal(get2.status, 404)
 })
 
-await test('a non-Secure deployment omits Secure', async () => {
-  const { routes, factors } = await harness({ secureCookie: false })
+await test('an HTTPS request marks the cookie Secure', async () => {
+  const { routes, factors } = await harness()
   const secret = 'JBSWY3DPEHPK3PXP'
   await factors.bind({ kind: 'totp', secret, createdAt: 1, lastUsedAt: null, lastStep: -1 })
-  const response = await routes.postVerify(new Request('http://x/v', {
+  const response = await routes.postVerify(new Request('https://x/v', {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-proto': 'https' },
     body: `code=${totp(secret)}`,
   }), {})
-  assert.doesNotMatch(response.headers.get('set-cookie'), /Secure/u)
+  assert.match(response.headers.get('set-cookie'), /Secure/u)
 })
 
 await test('a cookie from another process is not accepted', async () => {
