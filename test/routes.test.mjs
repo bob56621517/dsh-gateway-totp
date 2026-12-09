@@ -430,6 +430,43 @@ await test('unbind requires the current code and clears the cookie', async () =>
   assert.match(response.headers.get('set-cookie'), /Max-Age=0/u)
 })
 
+await test('revoke-all requires the current code and signs everything out', async () => {
+  const { routes, factors } = await harness()
+  const value = await grant(routes)
+  const secret = 'JBSWY3DPEHPK3PXP'
+  await factors.bind({ kind: 'totp', secret, createdAt: 1, lastUsedAt: null, lastStep: -1 })
+  let revoked = 0
+  routes.mode.invalidateAllSessions = async () => { revoked++; return { nativeRemoved: true, reloaded: true } }
+  const refused = await routes.handleApi('/revoke-all', new Request('http://x/r', {
+    method: 'POST', headers: bearer(value), body: 'code=000000',
+  }))
+  assert.equal(refused.status, 403)
+  assert.equal(revoked, 0)
+  const ok = await routes.handleApi('/revoke-all', new Request('http://x/r', {
+    method: 'POST', headers: bearer(value), body: `code=${totp(secret)}`,
+  }))
+  assert.equal(ok.status, 200)
+  assert.equal(revoked, 1)
+  const body = await ok.json()
+  assert.equal(body.invalidated, true)
+  // This browser is signed out too.
+  assert.match(ok.headers.get('set-cookie'), /^dsh-gw-session=;/u)
+})
+
+await test('revoke-all reports a reload that did not happen', async () => {
+  const { routes, factors } = await harness()
+  const value = await grant(routes)
+  const secret = 'JBSWY3DPEHPK3PXP'
+  await factors.bind({ kind: 'totp', secret, createdAt: 1, lastUsedAt: null, lastStep: -1 })
+  routes.mode.invalidateAllSessions = async () => ({ nativeRemoved: true, reloaded: false, reason: 'reload failed' })
+  const response = await routes.handleApi('/revoke-all', new Request('http://x/r', {
+    method: 'POST', headers: bearer(value), body: `code=${totp(secret)}`,
+  }))
+  const body = await response.json()
+  assert.equal(body.invalidated, false)
+  assert.equal(body.revokeNote, 'reload failed')
+})
+
 await test('logout clears the cookie', async () => {
   const { routes } = await harness()
   const value = await grant(routes)

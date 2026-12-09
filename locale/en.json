@@ -46,5 +46,10 @@
   "ttl.session": "This browser session",
   "ttl.1d": "1 day",
   "ttl.7d": "7 days",
-  "ttl.30d": "30 days"
+  "ttl.30d": "30 days",
+  "manage.revokeAll": "Sign out all browsers",
+  "manage.revokeAllHint": "Enter your current 6-digit code. Every browser, including this one, is signed out; your authenticator stays bound.",
+  "manage.revokeAllConfirm": "Sign out everywhere",
+  "done.revokedAll": "All browsers were signed out. Sign in again with a code.",
+  "errors.revokeNote": "The binding is intact, but the sign-out could not be completed; existing sessions stay valid until the next DSH restart."
 }

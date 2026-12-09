@@ -71,7 +71,12 @@ window.__ModuleLoader__.load({
         "ttl.session": "This browser session",
         "ttl.1d": "1 day",
         "ttl.7d": "7 days",
-        "ttl.30d": "30 days"
+        "ttl.30d": "30 days",
+        "manage.revokeAll": "Sign out all browsers",
+        "manage.revokeAllHint": "Enter your current 6-digit code. Every browser, including this one, is signed out; your authenticator stays bound.",
+        "manage.revokeAllConfirm": "Sign out everywhere",
+        "done.revokedAll": "All browsers were signed out. Sign in again with a code.",
+        "errors.revokeNote": "The binding is intact, but the sign-out could not be completed; existing sessions stay valid until the next DSH restart."
       },
       "zh": {
         "meta.title": "网关登录",
@@ -121,7 +126,12 @@ window.__ModuleLoader__.load({
         "ttl.session": "本次浏览器会话",
         "ttl.1d": "1 天",
         "ttl.7d": "7 天",
-        "ttl.30d": "30 天"
+        "ttl.30d": "30 天",
+        "manage.revokeAll": "退出所有浏览器",
+        "manage.revokeAllHint": "请输入当前 6 位动态码。所有浏览器（包括本机）都会退出，认证器绑定保留。",
+        "manage.revokeAllConfirm": "全部退出",
+        "done.revokedAll": "所有浏览器已退出，请重新输码登录。",
+        "errors.revokeNote": "绑定完好，但退出未能完成；现有会话将在下次 DSH 重启前继续有效。"
       }
     }
 
@@ -427,6 +437,28 @@ function GatewayTotpCard({ t }) {
     }
   }, [grant, manageCode, refresh, showFailure, tr])
 
+  const revokeAll = React.useCallback(async () => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      const { status: httpStatus, data } = await callApi('/revoke-all', {
+        method: 'POST', grant, body: { code: manageCode },
+      })
+      if (httpStatus !== 200) { showFailure(data); return }
+      // Every session is gone, this one included; the notice explains it and
+      // the next navigation lands on the verification page.
+      setManageAction(undefined)
+      setManageCode('')
+      setNotice(data.invalidated === true
+        ? tr('done.revokedAll')
+        : `${tr('done.revokedAll')} ${tr('errors.revokeNote')}`)
+    } catch {
+      setError(tr('errors.generic'))
+    } finally {
+      setBusy(false)
+    }
+  }, [grant, manageCode, showFailure, tr])
+
   const logout = React.useCallback(async () => {
     setBusy(true)
     setError(undefined)
@@ -524,10 +556,18 @@ function GatewayTotpCard({ t }) {
       }, tr('manage.unbind')),
       h('button', {
         type: 'button', className: 'gw-totp-button', disabled: busy,
+        onClick: () => { setManageAction('revokeAll'); setManageCode('') },
+      }, tr('manage.revokeAll')),
+      h('button', {
+        type: 'button', className: 'gw-totp-button', disabled: busy,
         onClick: () => void logout(),
       }, tr('manage.logout'))
     ) : h('div', null,
-      h('p', { className: 'gw-totp-hint' }, tr(manageAction === 'rebind' ? 'manage.rebindHint' : 'manage.unbindHint')),
+      h('p', { className: 'gw-totp-hint' }, tr(
+        manageAction === 'rebind' ? 'manage.rebindHint'
+          : manageAction === 'revokeAll' ? 'manage.revokeAllHint'
+            : 'manage.unbindHint',
+      )),
       h('label', { className: 'gw-totp-label', htmlFor: 'gw-totp-manage-code' }, tr('manage.codeLabel')),
       h('input', {
         id: 'gw-totp-manage-code', className: 'gw-totp-input', value: manageCode,
@@ -536,13 +576,14 @@ function GatewayTotpCard({ t }) {
         onKeyDown: event => {
           if (event.key !== 'Enter' || manageCode.length !== 6 || busy) return
           if (manageAction === 'rebind') void startBind(manageCode)
+          else if (manageAction === 'revokeAll') void revokeAll()
           else void unbind()
         },
       }),
       h('div', { className: 'gw-totp-actions', style: { marginTop: '10px' } },
         h('button', {
           type: 'button',
-          className: `gw-totp-button ${manageAction === 'unbind' ? 'danger' : 'primary'}`,
+          className: `gw-totp-button ${manageAction === 'unbind' || manageAction === 'revokeAll' ? 'danger' : 'primary'}`,
           disabled: busy || manageCode.length !== 6,
           onClick: () => { if (manageAction === 'rebind') void startBind(manageCode); else void unbind() },
         }, tr(manageAction === 'rebind' ? 'manage.rebind' : 'manage.unbind')),

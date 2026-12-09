@@ -70,7 +70,7 @@ export function apply(ctx, rawConfig) {
     lockoutSeconds: config.lockoutSeconds,
   })
   const signer = new SessionSigner()
-  const mode = new AuthMode({ store: factors, root, logger })
+  const mode = new AuthMode({ store: factors, root, logger, signer })
   const routes = new GatewayRoutes({
     config,
     factors,

@@ -189,6 +189,30 @@ await test('a reload failure still leaves the plugin bound', async () => {
   assert.equal(warnings.length, 1)
 })
 
+await test('invalidateAllSessions rotates the TOTP signer', async () => {
+  const credentials = new MemoryCredentials()
+  const root = fakeRoot({ entries: [fakeEntry(CONNECTION_PACKAGE)], credentials })
+  let rotations = 0
+  const signer = { rotate: () => { rotations++ } }
+  const mode = new AuthMode({ store: new FakeStore(credentials), root, signer })
+  const outcome = await mode.invalidateAllSessions()
+  assert.equal(outcome.reloaded, true)
+  assert.equal(rotations, 1)
+  assert.equal(await credentials.readRecord('client-connection/browser-session'), undefined)
+})
+
+await test('invalidateAllSessions keeps the factor bound', async () => {
+  const credentials = new MemoryCredentials()
+  const root = fakeRoot({ entries: [fakeEntry(CONNECTION_PACKAGE)], credentials })
+  const mode = new AuthMode({
+    store: new FakeStore(credentials), root, signer: { rotate: () => {} },
+  })
+  await mode.enterTotpMode(FACTOR)
+  await mode.invalidateAllSessions()
+  // Signing every browser out must not undo the enrollment.
+  assert.equal(await mode.isTotpMode(), true)
+})
+
 await test('leaving the mode drops the factor', async () => {
   const credentials = new MemoryCredentials()
   const root = fakeRoot({ entries: [fakeEntry(CONNECTION_PACKAGE)], credentials })
