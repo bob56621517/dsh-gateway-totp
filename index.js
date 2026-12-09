@@ -111,12 +111,30 @@ export function apply(ctx, rawConfig) {
   // activation (the Connection reload performed on bind) replaces it.
   let decoration = undefined
   let seatWatch = undefined
+  // Identity of this activation. A wrapper remembers whose it is so a later
+  // activation can tell its own seat from one a previous activation left.
+  const owner = Symbol('gateway-totp-activation')
+  // Set while a Connection reload is in flight, so the seat watcher stands back
+  // instead of wrapping a frontend that is still being rebuilt.
+  let holding = false
+  /** How long to leave the seat alone after asking for a Connection reload. */
+  const RELOAD_SETTLE_MS = 1500
 
-  /** Install the wrapper if the seat is occupied and still unwrapped. */
+  /**
+   * Install the wrapper if the seat is occupied.
+   *
+   * The seat is reinstalled on every activation rather than only when it looks
+   * unwrapped: `signer.rotate()` changes the key a cookie must carry, and a
+   * wrapper left over from a previous activation keeps verifying against the
+   * old routes, so it would reject cookies the live routes just issued. The
+   * tag alone cannot tell "mine, current" from "mine, stale", so the previous
+   * wrapper is always displaced first.
+   */
   const ensureDecoration = () => {
+    if (holding) return false
     const seat = ctx.webServer.fallback
     if (seat === undefined || typeof seat !== 'object' || typeof seat.resource !== 'function') return false
-    if (seat.__gatewayTotp === true) return true
+    if (seat.__gatewayTotp === true && seat.__gatewayTotpOwner === owner) return true
     decoration?.dispose()
     decoration = installFallbackDecoration({
       webServer: ctx.webServer,
@@ -131,9 +149,34 @@ export function apply(ctx, rawConfig) {
         secure: isSecureRequest(request.headers),
       }),
       admittedPeer: () => ctx.connection?.browserPeer,
+      owner,
     })
     return true
   }
+
+  /**
+   * Release the seat and let `frontend-static` claim it again.
+   *
+   * A Connection reload tears the frontend plugin down and rebuilds it, and its
+   * `registerFallback` throws while the seat is occupied. While our wrapper
+   * holds the seat that throw leaves the reloaded frontend with no fallback at
+   * all, so every later page request reaches our wrapper, delegates, and finds
+   * nothing behind it (503). Giving the seat back before the reload is what
+   * lets the rebuilt frontend re-register; the seat watcher re-wraps it.
+   */
+  const releaseSeat = () => {
+    decoration?.dispose()
+    decoration = undefined
+    // Stop re-wrapping until the reload settled: the frontend plugin is torn
+    // down and rebuilt during it, and wrapping a half-registered seat would
+    // either clobber the rebuild or wrap a resource about to be disposed.
+    holding = true
+    setTimeout(() => { holding = false }, RELOAD_SETTLE_MS)
+  }
+
+  // The routes ask for this around every Connection reload they trigger.
+  routes.beforeReload = releaseSeat
+  mode.beforeReload = releaseSeat
 
   /** Watch the seat until it is wrapped, then keep watching cheaply. */
   const watchSeat = () => {

@@ -235,6 +235,27 @@ async function callApi(endpoint, options = {}) {
 }
 
 /**
+ * Re-request the current page.
+ *
+ * `replace` keeps the signed-out view out of the history stack, so pressing
+ * Back cannot land on the now-unauthorised page. The document itself is
+ * unreachable without a cookie once the Host has cleared it, which is how the
+ * browser ends up on the verification form.
+ * @returns {void}
+ */
+function reloadPage() {
+  try {
+    globalThis.location?.replace?.(globalThis.location.pathname + globalThis.location.search)
+  } catch {
+    try {
+      globalThis.location?.reload?.()
+    } catch {
+      // No navigation surface (tests, SSR): the caller's notice still stands.
+    }
+  }
+}
+
+/**
  * Open a card session: mint the bearer this page may use.
  * @returns {Promise<string>} the bearer.
  * @throws {Error} when the Host refuses.
@@ -445,16 +466,16 @@ function GatewayTotpCard({ t }) {
         method: 'POST', grant, body: { code: manageCode },
       })
       if (httpStatus !== 200) { showFailure(data); return }
-      // Every session is gone, this one included; the notice explains it and
-      // the next navigation lands on the verification page.
-      setManageAction(undefined)
-      setManageCode('')
-      setNotice(data.invalidated === true
-        ? tr('done.revokedAll')
-        : `${tr('done.revokedAll')} ${tr('errors.revokeNote')}`)
+      // The Host has already invalidated every cookie, this browser's included.
+      // Only a real navigation makes the browser act on that: it re-requests the
+      // page, the Host finds no valid cookie, and the verification form is what
+      // comes back. Leaving the live SPA on screen would show a settings card
+      // that still says "bound" while the credential behind it is already dead,
+      // so the reload is the outcome, not a decoration.
+      setNotice(tr('done.revokedAll'))
+      reloadPage()
     } catch {
       setError(tr('errors.generic'))
-    } finally {
       setBusy(false)
     }
   }, [grant, manageCode, showFailure, tr])
@@ -569,8 +590,14 @@ function GatewayTotpCard({ t }) {
           type: 'button',
           className: `gw-totp-button ${manageAction === 'unbind' || manageAction === 'revokeAll' ? 'danger' : 'primary'}`,
           disabled: busy || manageCode.length !== 6,
-          onClick: () => { if (manageAction === 'rebind') void startBind(manageCode); else void unbind() },
-        }, tr(manageAction === 'rebind' ? 'manage.rebind' : 'manage.unbind')),
+          onClick: () => {
+            if (manageAction === 'rebind') void startBind(manageCode)
+            else if (manageAction === 'revokeAll') void revokeAll()
+            else void unbind()
+          },
+        }, tr(manageAction === 'rebind'
+          ? 'manage.rebind'
+          : manageAction === 'revokeAll' ? 'manage.revokeAllConfirm' : 'manage.unbind')),
         h('button', {
           type: 'button', className: 'gw-totp-button', disabled: busy,
           onClick: () => { setManageAction(undefined); setManageCode(''); setError(undefined) },
