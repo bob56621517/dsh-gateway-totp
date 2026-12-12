@@ -249,7 +249,15 @@ async function bridge(routes, req, res, handle) {
   try {
     response = await handle(request, { socketAddress })
   } catch (error) {
-    routes.logger?.warn?.(error, 'gateway-totp: request failed')
+    // Log the failure where an operator can find it; the wire answer stays a
+    // bare `internal error` so no stack or environment detail leaves the Host.
+    routes.logger?.warn?.(
+      'gateway-totp: request failed: %s %s (%s)',
+      req.method ?? 'GET',
+      url.pathname,
+      error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    )
+    if (error instanceof Error && typeof error.stack === 'string') routes.logger?.debug?.(error.stack)
     response = new Response('internal error\n', {
       status: 500,
       headers: { 'content-type': 'text/plain; charset=utf-8' },

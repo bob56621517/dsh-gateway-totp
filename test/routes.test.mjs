@@ -215,6 +215,33 @@ await test('a correct code issues a cookie and redirects', async () => {
   assert.ok(factor.lastStep > 0)
 })
 
+await test('a failed replay write still admits the verified code', async () => {
+  // A shared credentials document made unwritable by another owner must not
+  // turn a correct code into a 500: the ledger is defence in depth, and losing
+  // one step is cheaper than denying all access.
+  const { routes, factors, credentials } = await harness()
+  const secret = 'JBSWY3DPEHPK3PXP'
+  await factors.bind({ kind: 'totp', secret, createdAt: 1, lastUsedAt: null, lastStep: -1 })
+  const warnings = []
+  routes.logger = { warn: (...args) => warnings.push(args) }
+  credentials.modifyRecord = async () => {
+    throw new TypeError('credential key segment "{ kind: record, key: octop-memory" must match /^[a-z][a-z0-9-]*$/u')
+  }
+  const response = await routes.postVerify(new Request('http://x/v', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: `code=${totp(secret)}&next=%2F`,
+  }), { socketAddress: '3.3.3.3' })
+  assert.equal(response.status, 303)
+  const setCookie = response.headers.get('set-cookie')
+  assert.match(setCookie, /^dsh-gw-session=v1\./u)
+  const cookie = setCookie.split(';')[0]
+  assert.equal(routes.isAuthenticated(new Request('http://x/', { headers: { cookie } })), true)
+  // The failure was reported rather than swallowed.
+  assert.equal(warnings.length, 1)
+  assert.match(String(warnings[0][0]), /recording step/u)
+})
+
 await test('the session lifetime option omits Max-Age', async () => {
   const { routes, factors } = await harness()
   const secret = 'JBSWY3DPEHPK3PXP'
