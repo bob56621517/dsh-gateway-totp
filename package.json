@@ -42,6 +42,15 @@
     },
     "engines": {
       "dsh": ">=0.2.2-rc.5"
+    },
+    "selftest": {
+      "entry": "test/e2e/gateway.e2e.mjs",
+      "command": "node test/e2e/gateway.e2e.mjs",
+      "requires": [
+        "dsh",
+        "playwright"
+      ],
+      "description": "Optional TOTP sign-in: binding, gating, replay protection, and that the plugin leaves DSH's shared credentials document readable."
     }
   },
   "peerDependencies": {
@@ -51,6 +60,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node test/run-tests.mjs"
+    "test": "node test/run-tests.mjs",
+    "test:e2e": "node test/e2e/gateway.e2e.mjs",
+    "test:coexistence": "node test/e2e/coexistence.e2e.mjs"
   }
 }
