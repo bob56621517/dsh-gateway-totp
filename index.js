@@ -15,7 +15,9 @@ import { AttemptStore, FactorStore } from './lib/host/store.js'
 import { SessionSigner, TTL_OPTIONS, isSecureRequest } from './lib/host/session.js'
 import { GatewayRoutes, API_PREFIX, VERIFY_PATH } from './lib/host/routes.js'
 import { installFallbackDecoration } from './lib/host/fallback.js'
+import { installGate } from './lib/host/gate.js'
 import { withNativeCookie } from './lib/host/bridge.js'
+import { rootContext, sharedSigner } from './lib/host/context.js'
 
 /** Services this plugin needs before it can serve anything. */
 export const inject = ['webServer', 'credentials', 'timer', 'connection']
@@ -60,7 +62,7 @@ export function resolveConfig(raw) {
 export function apply(ctx, rawConfig) {
   const config = resolveConfig(rawConfig)
   const logger = ctx.logger
-  const root = ctx.root
+  const root = rootContext(ctx)
   const storageDirectory = join(root.baseDir ?? process.env.DSH_HOME ?? '.', 'storages', 'gateway-totp')
 
   const factors = new FactorStore(root.credentials)
@@ -69,7 +71,17 @@ export function apply(ctx, rawConfig) {
     maxFailures: config.maxFailures,
     lockoutSeconds: config.lockoutSeconds,
   })
-  const signer = new SessionSigner()
+  // One signer per Loader entry, not one per activation.
+  //
+  // DSH 0.3 re-runs `apply` for the same fiber when a service it injects is
+  // rebuilt (binding a factor reloads Connection for exactly that reason). A
+  // fresh signer on each pass would silently retire every session the previous
+  // pass issued, and — because the previous pass's routes can still be holding
+  // requests — a cookie would be checked against a key it was never signed
+  // with. Reusing the signer keeps a re-activation session-preserving; an
+  // explicit `rotate()` still retires everything, which is the only place that
+  // should.
+  const signer = sharedSigner(root, () => new SessionSigner())
   const mode = new AuthMode({ store: factors, root, logger, signer })
   const routes = new GatewayRoutes({
     config,
@@ -84,9 +96,15 @@ export function apply(ctx, rawConfig) {
   // The verification form. Registered unconditionally so a bound installation
   // can always present it; while unbound it answers the same form, and the
   // fallback seat never sends anyone there.
+  //
+  // DSH 0.3 gives every route an `auth` policy and defaults it to `required`,
+  // which would answer this form with DSH's own 401 — the form is precisely
+  // what an unauthenticated browser is sent to. 0.2 has no route-level policy
+  // and ignores the field.
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: VERIFY_PATH,
+    auth: 'anonymous',
     handler: (req, res) => {
       void handleVerify(routes, req, res)
     },
@@ -100,6 +118,102 @@ export function apply(ctx, rawConfig) {
       void handleApi(routes, req, res)
     },
   }), 'gateway-totp: api route')
+
+  /**
+   * Whether TOTP mode is on, readable without awaiting.
+   *
+   * The seat's `auth` policy on DSH 0.3 is read synchronously, but the durable
+   * factor store is async, so the answer is cached here. It is refreshed on the
+   * same tick as the seat watcher and immediately after a mode switch, and it
+   * starts `false`: before the first refresh the displaced seat's own policy
+   * stays in force, which is the stricter reading.
+   */
+  let totpModeNow = false
+  const refreshTotpMode = () => {
+    mode.isTotpMode().then((value) => { totpModeNow = value }, () => { totpModeNow = false })
+  }
+
+  // Admission through Connection's credential registry (DSH 0.3).
+  //
+  // On 0.3 the page entry is not the fallback seat at all: `client-remote-connection`
+  // registers an exact `/` route that authenticates inside itself and answers an
+  // unauthenticated browser with its own login page. Wrapping the seat therefore
+  // never sees a page request, and the redirect the seat wrapper would produce is
+  // unreachable. The supported seam is the registry Connection consults while it
+  // authenticates: a provider that recognises the TOTP session cookie admits the
+  // browser as the ordinary browser Peer, and the native login page never appears.
+  //
+  // `authenticate` runs providers in registration order and takes the first live
+  // Peer, so an unbound plugin, or a request without a valid session, falls
+  // through to DSH's own authentication untouched — which is exactly the current
+  // behaviour with no authenticator bound.
+  // A soft read: 0.2 has no such service, and requiring it in `inject` would
+  // stop the plugin from activating there at all.
+  const authentication = ctx.get('connection.authentication', false)
+  if (authentication !== undefined && typeof authentication.register === 'function') {
+    ctx.effect(() => authentication.register({
+      /**
+       * Verify the TOTP session cookie for one request.
+       * @param {object} request - the carrier headers and cancellation facts.
+       * @returns {object|undefined} the browser Peer when the session is valid.
+       */
+      authenticate: (request) => {
+        // Outside TOTP mode DSH's own authentication stays authoritative.
+        if (!totpModeNow) return undefined
+        const headers = new Headers(request.headers ?? {})
+        const session = routes.sessionOf({ headers })
+        if (session === undefined) return undefined
+        const peer = ctx.connection?.browserPeer
+        // A missing Peer means there is nothing to admit the request as; falling
+        // through leaves DSH's own 401 rather than inventing an identity.
+        return peer === undefined ? undefined : peer
+      },
+    }), 'gateway-totp: connection authentication provider')
+  }
+
+  // Let the verification form be reached over plain HTTP (DSH 0.3).
+  //
+  // A form POST from a page served over plain HTTP on a numeric host carries
+  // `Origin: null`: the browser treats that origin as opaque, so it cannot name
+  // it. DSH 0.3 runs every request through `webserver/authorize` before a route
+  // is reached, and Connection's listener answers an untrusted Origin with 403
+  // — before the plugin, and therefore before the code is ever checked. On 0.2
+  // there is no route-level authorization and the form posts normally.
+  //
+  // This listener claims only the plugin's own verification path, and only
+  // before any explicit deny, so it cannot widen access to the app: the form
+  // itself still verifies the code, and every other path is left untouched.
+  // `prepend` matters — Connection's listener is already registered, and `bail`
+  // stops at the first verdict, so a listener placed after it never runs.
+  ctx.inject(['webServer'], (webCtx) => {
+    webCtx.on('webserver/authorize', (request, policy) => {
+      if (policy === 'deny') return undefined
+      const url = request?.url
+      const pathname = url instanceof URL ? url.pathname : new URL(String(url ?? request?.url ?? '/'), 'http://dsh.invalid').pathname
+      if (pathname !== VERIFY_PATH) return undefined
+      return { kind: 'allow' }
+    }, { prepend: true })
+  })
+
+  // The gate itself (DSH 0.3).
+  //
+  // The seat decoration below is what gates on 0.2, where a page request falls
+  // through to the fallback seat. On 0.3 `client-remote-connection` owns `/` as
+  // an exact route, so no page request ever reaches the seat. The pre-routing
+  // middleware runs before that lookup and sees every request, so the gate is
+  // installed there and answers an unauthenticated navigation with the
+  // verification form instead of letting DSH's login page or the shell through.
+  //
+  // Registering it unconditionally is safe on 0.2 as well: `shouldGate` is the
+  // only thing that decides, and on 0.2 the seat decoration already answers the
+  // same requests, so the short-circuit here is consistent rather than
+  // duplicated — whichever runs first produces the same redirect.
+  ctx.effect(() => installGate({
+    ctx,
+    isTotpMode: () => totpModeNow,
+    hasSession: headers => routes.sessionOf({ headers: new Headers(headers ?? {}) }) !== undefined,
+    mount: '',
+  }), 'gateway-totp: page gate')
 
   // The seat decoration.
   //
@@ -139,6 +253,7 @@ export function apply(ctx, rawConfig) {
     decoration = installFallbackDecoration({
       webServer: ctx.webServer,
       isTotpMode: () => mode.isTotpMode(),
+      totpModeNow: () => totpModeNow,
       sessionOf: request => Promise.resolve(routes.sessionOf(request)),
       bridgeNativeCookie: ({ request, response, session }) => withNativeCookie({
         root,
@@ -182,11 +297,13 @@ export function apply(ctx, rawConfig) {
   const watchSeat = () => {
     if (seatWatch !== undefined) return
     seatWatch = ctx.interval(() => {
+      refreshTotpMode()
       ensureDecoration()
     }, 250)
   }
 
   ctx.effect(() => {
+    refreshTotpMode()
     ensureDecoration()
     watchSeat()
     return () => {
@@ -199,7 +316,13 @@ export function apply(ctx, rawConfig) {
 
   // The bind path reloads Connection, which re-claims the seat and drops the
   // wrapper; re-wrap at once rather than waiting for the next watchdog tick.
-  routes.onModeSwitched = () => { ensureDecoration() }
+  routes.onModeSwitched = () => {
+    // The seat's admission policy reads the cached flag, so it has to catch up
+    // before the wrapper is reinstalled; the reload settles long after this
+    // promise resolves.
+    refreshTotpMode()
+    ensureDecoration()
+  }
   // Expose the card's bearer to pages admitted through DSH's authentication.
   ctx.on('webserver/index-inject', (table) => {
     table.push({
@@ -289,7 +412,10 @@ async function handleVerify(routes, req, res) {
     return
   }
   if (method === 'POST') {
-    await bridge(routes, req, res, (request, context) => routes.postVerify(request, context))
+    await bridge(routes, req, res, async (request, context) => {
+      const response = await routes.postVerify(request, context)
+      return response
+    })
     return
   }
   // Node's http layer gives the route every method; answer 405 with Allow.
