@@ -314,11 +314,30 @@ try {
         'a correct code did not open a session. The server refused a code that the same secret produces in the current window, '
         + `so verification or session issuance is rejecting a valid sign-in. The form reported: ${answer.notice === '' ? '(no message)' : answer.notice}. `
         + `Landed on ${answer.landed}.`)
-      // The admitted browser can now load the shell.
-      await fresh.page.goto(instance.baseUrl, { waitUntil: 'domcontentloaded' })
+      // The 303 after a correct code already landed on the app; wait for it to
+      // render without adding an extra history entry, so Back below reaches the
+      // verification-page entry exactly like a user's Back button does.
       await fresh.page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => {})
       ensure(!fresh.page.url().includes('__dsh_gate__'), 'the admitted browser must not bounce back to the form')
       ensure(await fresh.seesShell(), 'the admitted browser should render the app shell')
+
+      // History regression: the verification page stays in the browser's
+      // history. Back to it must keep the browser admitted — the route sends a
+      // browser that already holds a session on to the app — and Forward and
+      // Reload must not replay the consumed code into an error page.
+      await fresh.page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {})
+      await fresh.page.waitForTimeout(800)
+      ensure(!fresh.page.url().includes('__dsh_gate__'),
+        `Back to the verification page left the browser on the form (${fresh.page.url()}); an authenticated browser must be sent back to the app.`)
+      ensure(await fresh.seesShell(), 'the app shell should still render after going Back')
+      await fresh.page.goForward({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {})
+      await fresh.page.waitForTimeout(500)
+      ensure(!fresh.page.url().includes('__dsh_gate__'), 'Forward after Back must keep the session')
+      ensure(await fresh.seesShell(), 'the app shell should still render after Forward')
+      await fresh.page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {})
+      await fresh.page.waitForTimeout(500)
+      ensure(!fresh.page.url().includes('__dsh_gate__'), 'Reload after Back must keep the session')
+      ensure(await fresh.seesShell(), 'the app shell should still render after Reload')
     } finally {
       await fresh.close()
     }

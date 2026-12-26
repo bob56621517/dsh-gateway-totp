@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { GatewayRoutes, clientKey, safeNext } from '../lib/host/routes.js'
+import { GatewayRoutes, clientKey, safeNext, safeReturnTarget } from '../lib/host/routes.js'
 import { SessionSigner, readCookie } from '../lib/host/session.js'
 import { AttemptStore, FactorStore } from '../lib/host/store.js'
 import { totp } from '../lib/host/totp.js'
@@ -165,6 +165,89 @@ await test('the verify page localizes', async () => {
   const { routes } = await harness({ locale: 'zh-CN' })
   const html = await (await routes.getVerify(new Request('http://x/v'), {})).text()
   assert.match(html, /两步验证/u)
+})
+
+await test('safeReturnTarget never returns to the gate itself', () => {
+  assert.equal(safeReturnTarget('/session/1'), '/session/1')
+  assert.equal(safeReturnTarget('/a?b=1'), '/a?b=1')
+  assert.equal(safeReturnTarget('/__dsh_gate__'), '/')
+  assert.equal(safeReturnTarget('/__dsh_gate__/verify'), '/')
+  assert.equal(safeReturnTarget('/__dsh_gate__/verify?next=%2F'), '/')
+  assert.equal(safeReturnTarget('//evil.test'), '/')
+  assert.equal(safeReturnTarget(undefined), '/')
+})
+
+/** A TOTP session cookie header as the browser would send it. */
+function sessionCookie(routes) {
+  return routes.issueSession('session', { secure: false }).header.split(';')[0]
+}
+
+/** Bind a minimal factor so the route set is in TOTP mode. */
+async function bindFactor(routes) {
+  await routes.mode.enterTotpMode({
+    kind: 'totp',
+    secret: 'JBSWY3DPEHPK3PXP',
+    createdAt: Date.now(),
+    lastUsedAt: null,
+    lastStep: -1,
+    usedSteps: [],
+  })
+}
+
+await test('an already admitted browser does not see the verify form on GET', async () => {
+  const { routes } = await harness()
+  await bindFactor(routes)
+  const cookie = sessionCookie(routes)
+  const response = await routes.getVerify(new Request('http://x/__dsh_gate__/verify?next=%2Fsession%2F1', {
+    headers: { cookie },
+  }), {})
+  assert.equal(response.status, 303)
+  assert.equal(response.headers.get('location'), '/session/1')
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.equal((await response.text()).includes('name="code"'), false)
+
+  const bare = await routes.getVerify(new Request('http://x/__dsh_gate__/verify', { headers: { cookie } }), {})
+  assert.equal(bare.status, 303)
+  assert.equal(bare.headers.get('location'), '/')
+})
+
+await test('an invalid session cookie still gets the verify form', async () => {
+  const { routes } = await harness()
+  const response = await routes.getVerify(new Request('http://x/__dsh_gate__/verify', {
+    headers: { cookie: 'dsh-gw-session=bogus' },
+  }), {})
+  assert.equal(response.status, 200)
+  assert.match(await response.text(), /name="code"/u)
+})
+
+await test('a replayed form POST from history is admitted once the session is valid', async () => {
+  const { routes, factors } = await harness()
+  await bindFactor(routes)
+  // A code that was already consumed: without the session this would be a
+  // 401 "replayed" page, and with a wrong code it would count a failure.
+  const used = await routes.issueSession('session', { secure: false })
+  const cookie = used.header.split(';')[0]
+  const before = (await factors.read()).factors[0].usedSteps
+  const response = await routes.postVerify(new Request('http://x/__dsh_gate__/verify?next=%2Fsession%2F1', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie },
+    body: 'code=000000&next=%2Fsession%2F1&ttl=session',
+  }), { socketAddress: '10.0.0.1' })
+  assert.equal(response.status, 303)
+  assert.equal(response.headers.get('location'), '/session/1')
+  assert.deepEqual((await factors.read()).factors[0].usedSteps, before)
+})
+
+await test('a crafted next cannot loop an admitted browser back through the gate', async () => {
+  const { routes } = await harness()
+  await bindFactor(routes)
+  const cookie = sessionCookie(routes)
+  const response = await routes.getVerify(new Request(
+    'http://x/__dsh_gate__/verify?next=%2F__dsh_gate__%2Fverify%3Fnext%3D%252F',
+    { headers: { cookie } },
+  ), {})
+  assert.equal(response.status, 303)
+  assert.equal(response.headers.get('location'), '/')
 })
 
 await test('unbound submissions are refused', async () => {
