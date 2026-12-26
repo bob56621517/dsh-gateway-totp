@@ -17,7 +17,7 @@ import { GatewayRoutes, API_PREFIX, VERIFY_PATH } from './lib/host/routes.js'
 import { installFallbackDecoration } from './lib/host/fallback.js'
 import { installGate } from './lib/host/gate.js'
 import { withNativeCookie } from './lib/host/bridge.js'
-import { rootContext, sharedSigner } from './lib/host/context.js'
+import { connectionAuthentication, rootContext, sharedSigner } from './lib/host/context.js'
 
 /** Services this plugin needs before it can serve anything. */
 export const inject = ['webServer', 'credentials', 'timer', 'connection']
@@ -148,8 +148,10 @@ export function apply(ctx, rawConfig) {
   // through to DSH's own authentication untouched — which is exactly the current
   // behaviour with no authenticator bound.
   // A soft read: 0.2 has no such service, and requiring it in `inject` would
-  // stop the plugin from activating there at all.
-  const authentication = ctx.get('connection.authentication', false)
+  // stop the plugin from activating there at all. 0.4 renamed the associated
+  // key to `connection:authentication`; `connectionAuthentication` reads the
+  // new spelling first and falls back to the dotted one on 0.2/0.3.
+  const authentication = connectionAuthentication(ctx)
   if (authentication !== undefined && typeof authentication.register === 'function') {
     ctx.effect(() => authentication.register({
       /**
