@@ -292,6 +292,9 @@ try {
       const wrong = String((Number(totp(secret)) + 1) % 1_000_000).padStart(6, '0')
       const answer = await signInThroughTheForm(fresh, instance, wrong)
       ensure(!answer.admitted, 'a wrong 6-digit code opened a session, so the verification check does not reject bad codes')
+      ensure(/[?&]error=wrong\b/u.test(answer.landed),
+        `a failed submission should redirect back to the form with error=wrong (PRG), landed on ${answer.landed}`)
+      ensure(answer.notice.length > 0, 'the redirected form did not show the wrong-code message')
     } finally {
       await fresh.close()
     }
@@ -352,6 +355,59 @@ try {
       const answer = await signInThroughTheForm(fresh, instance, consumedCode)
       ensure(!answer.admitted,
         'a code that was already used in this time window opened a second session, so replay protection is not recording consumed steps')
+      ensure(/[?&]error=replayed\b/u.test(answer.landed),
+        `a replayed submission should redirect back to the form with error=replayed (PRG), landed on ${answer.landed}`)
+    } finally {
+      await fresh.close()
+    }
+  })
+
+  await results.check('a cross-site arrival stays admitted through Back and Reload', async () => {
+    // A link from another site makes the navigation into the app cross-site. The
+    // gate answers that navigation with a same-origin bridge page so the
+    // verification entry lands in history as same-origin; otherwise Back/Reload
+    // would neither carry the Strict TOTP cookie nor pass DSH's cross-site fence.
+    await waitForNextStep()
+    const fresh = await openSession({ browser, instance })
+    const documents = []
+    fresh.page.on('response', (response) => {
+      if (response.request().resourceType() === 'document') {
+        documents.push({ status: response.status(), method: response.request().method(), url: response.url() })
+      }
+    })
+    try {
+      // localhost and 127.0.0.1 are different sites, so this navigation is
+      // genuinely cross-site while still reaching the same test Host.
+      await fresh.page.goto(`http://localhost:${String(instance.port)}/`, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+      const appOrigin = new URL(instance.baseUrl).origin
+      await Promise.all([
+        fresh.page.waitForURL(
+          url => url.origin === appOrigin && url.pathname.startsWith('/__dsh_gate__/verify'),
+          { timeout: 30_000 },
+        ),
+        fresh.page.evaluate((url) => { location.href = url }, instance.baseUrl).catch(() => {}),
+      ])
+      const bridge = documents.find(doc => doc.url === instance.baseUrl && doc.status === 200 && doc.method === 'GET')
+      ensure(bridge !== undefined,
+        `the cross-site arrival should get the same-origin bridge page at ${instance.baseUrl}; documents seen: ${JSON.stringify(documents)}`)
+      const input = fresh.page.locator('input[name="code"], input[type="text"]').first()
+      await input.waitFor({ state: 'visible', timeout: 15_000 })
+      await input.fill(totp(secret))
+      await fresh.page.locator('form button[type="submit"], form button').first().click()
+      await fresh.page.waitForLoadState('domcontentloaded').catch(() => {})
+      await fresh.page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => {})
+      ensure(!fresh.page.url().includes('__dsh_gate__'), 'the cross-site arrival did not reach the app after signing in')
+      ensure(await fresh.seesShell(), 'the app shell should render for a cross-site arrival')
+
+      await fresh.page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {})
+      await fresh.page.waitForTimeout(800)
+      ensure(!fresh.page.url().includes('__dsh_gate__'),
+        `Back from a cross-site arrival landed on the form (${fresh.page.url()}) instead of staying admitted`)
+      ensure(await fresh.seesShell(), 'the app shell should still render after Back on a cross-site arrival')
+      await fresh.page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {})
+      await fresh.page.waitForTimeout(600)
+      ensure(!fresh.page.url().includes('__dsh_gate__'), 'Reload after Back must keep a cross-site arrival admitted')
+      ensure(await fresh.seesShell(), 'the app shell should still render after Reload on a cross-site arrival')
     } finally {
       await fresh.close()
     }

@@ -61,6 +61,16 @@ await test('the redirect carries next and no cache', () => {
   assert.equal(new URLSearchParams(location.split('?')[1]).get('next'), '/session/abc?x=1')
 })
 
+await test('a cross-site page request gets the same-origin bridge page', async () => {
+  const response = verificationRedirect({ pathname: '/', search: '', crossSite: true })
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type'), /text\/html/u)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  const html = await response.text()
+  assert.match(html, /http-equiv="refresh" content="0; url=\/__dsh_gate__\/verify\?next=%2F"/u)
+  assert.doesNotMatch(html, /<script/iu)
+})
+
 await test('an unbound mode delegates the page to DSH', async () => {
   const calls = []
   const svc = seat((request, peer) => { calls.push(peer); return OK('native') })
@@ -85,6 +95,21 @@ await test('a bound, unauthenticated page request is redirected', async () => {
   const response = await svc.fallback.resource(new Request('http://x/session/abc'), undefined)
   assert.equal(response.status, 302)
   assert.match(response.headers.get('location'), /next=%2Fsession%2Fabc/u)
+  decoration.dispose()
+})
+
+await test('a bound, unauthenticated cross-site page request gets the bridge page', async () => {
+  const svc = seat(() => OK('native'))
+  const decoration = installFallbackDecoration({
+    webServer: svc,
+    isTotpMode: () => Promise.resolve(true),
+    sessionOf: () => Promise.resolve(undefined),
+  })
+  const response = await svc.fallback.resource(new Request('http://x/', {
+    headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'document' },
+  }), undefined)
+  assert.equal(response.status, 200)
+  assert.match(await response.text(), /http-equiv="refresh"/u)
   decoration.dispose()
 })
 

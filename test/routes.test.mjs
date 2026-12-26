@@ -194,6 +194,14 @@ async function bindFactor(routes) {
   })
 }
 
+/** Assert a failed submission answered with a PRG redirect and return its URL. */
+function errorRedirectUrl(response) {
+  assert.equal(response.status, 303)
+  const location = response.headers.get('location')
+  assert.ok(location.startsWith('/__dsh_gate__/verify?'), `unexpected location: ${location}`)
+  return new URL(location, 'http://x')
+}
+
 await test('an already admitted browser does not see the verify form on GET', async () => {
   const { routes } = await harness()
   await bindFactor(routes)
@@ -266,9 +274,16 @@ await test('a malformed code is rejected without consuming an attempt', async ()
   const response = await routes.postVerify(new Request('http://x/v', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: 'code=12&next=%2F',
+    body: 'code=12&next=%2Fsession%2F2&ttl=7d',
   }), { socketAddress: '1.1.1.1' })
-  assert.equal(response.status, 400)
+  // PRG: the failed POST leaves no error page behind, only a GET entry.
+  const url = errorRedirectUrl(response)
+  assert.equal(url.searchParams.get('error'), 'invalid')
+  assert.equal(url.searchParams.get('next'), '/session/2')
+  assert.equal(url.searchParams.get('ttl'), '7d')
+  const page = await routes.getVerify(new Request(url.href), { socketAddress: '1.1.1.1' })
+  assert.equal(page.status, 200)
+  assert.match(await page.text(), /Enter the 6 digits/u)
   assert.equal(await attempts.lockRemaining(clientKey(new Request('http://x/', { headers: { 'x-forwarded-for': '1.1.1.1' } }), '1.1.1.1')), 0)
 })
 
@@ -354,8 +369,10 @@ await test('a replayed code is refused', async () => {
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: `code=${code}`,
   }), {})
-  assert.equal(again.status, 401)
-  assert.match(await again.text(), /already used/i)
+  const url = errorRedirectUrl(again)
+  assert.equal(url.searchParams.get('error'), 'replayed')
+  const page = await routes.getVerify(new Request(url.href), {})
+  assert.match(await page.text(), /already used/i)
 })
 
 await test('wrong codes lock after the configured count', async () => {
@@ -367,12 +384,16 @@ await test('wrong codes lock after the configured count', async () => {
     body: 'code=000000',
   }), { socketAddress: '3.3.3.3' })
   const first = await post()
-  assert.equal(first.status, 401)
-  assert.match(await first.text(), /2 attempts left/u)
-  assert.equal((await post()).status, 401)
+  const firstUrl = errorRedirectUrl(first)
+  assert.equal(firstUrl.searchParams.get('error'), 'wrong')
+  assert.equal(firstUrl.searchParams.get('remaining'), '2')
+  assert.match(await (await routes.getVerify(new Request(firstUrl.href), { socketAddress: '3.3.3.3' })).text(), /2 attempts left/u)
+  assert.equal(errorRedirectUrl(await post()).searchParams.get('remaining'), '1')
   const locked = await post()
-  assert.equal(locked.status, 429)
-  assert.ok(Number(locked.headers.get('retry-after')) > 0)
+  const lockedUrl = errorRedirectUrl(locked)
+  assert.equal(lockedUrl.searchParams.get('error'), 'locked')
+  const lockedPage = await routes.getVerify(new Request(lockedUrl.href), { socketAddress: '3.3.3.3' })
+  assert.match(await lockedPage.text(), /Too many failed attempts/u)
   // Even a correct code is refused while locked.
   const secret = 'JBSWY3DPEHPK3PXP'
   const blocked = await routes.postVerify(new Request('http://x/v', {
@@ -380,7 +401,7 @@ await test('wrong codes lock after the configured count', async () => {
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: `code=${totp(secret)}`,
   }), { socketAddress: '3.3.3.3' })
-  assert.equal(blocked.status, 429)
+  assert.equal(errorRedirectUrl(blocked).searchParams.get('error'), 'locked')
 })
 
 await test('the lockout survives a new route set', async () => {
