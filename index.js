@@ -20,7 +20,7 @@ import { withNativeCookie } from './lib/host/bridge.js'
 import { connectionAuthentication, rootContext, sharedSigner } from './lib/host/context.js'
 
 /** Services this plugin needs before it can serve anything. */
-export const inject = ['webServer', 'credentials', 'timer', 'connection']
+export const inject = ['webServer', 'credentials', 'connection']
 
 /** Accepted lifetime options, shared with the config schema. */
 export const TTL_VALUES = [...TTL_OPTIONS]
@@ -298,7 +298,11 @@ export function apply(ctx, rawConfig) {
   /** Watch the seat until it is wrapped, then keep watching cheaply. */
   const watchSeat = () => {
     if (seatWatch !== undefined) return
-    seatWatch = ctx.interval(() => {
+    // A plain Node interval, not the Cordis timer service: DSH 0.4 moved that
+    // service to `std:timer` while 0.2/0.3 still provide `timer`, and `inject`
+    // can only wait for one key on every supported line. The effect below
+    // already owns the cleanup.
+    seatWatch = setInterval(() => {
       refreshTotpMode()
       ensureDecoration()
     }, 250)
@@ -309,7 +313,7 @@ export function apply(ctx, rawConfig) {
     ensureDecoration()
     watchSeat()
     return () => {
-      seatWatch?.()
+      if (seatWatch !== undefined) clearInterval(seatWatch)
       seatWatch = undefined
       decoration?.dispose()
       decoration = undefined
